@@ -522,7 +522,10 @@ function renderResult(summary) {
   const gap = levels.indexOf(summary.overall_level) - levels.indexOf(state.targetLevel);
   $('#targetCompare').textContent =
     summary.overall_level === '-' ? '' : gap >= 0 ? `목표 ${state.targetLevel} 달성` : `목표 ${state.targetLevel}까지 ${-gap}단계`;
-  $('#summaryText').textContent = summary.summary;
+  const conf = { low: '낮음', medium: '보통', high: '높음' }[summary.confidence];
+  $('#summaryText').innerHTML = `<p>${esc(summary.summary)}</p>${
+    summary.next_level_gap ? `<p class="small"><b>다음 등급으로 가려면:</b> ${esc(summary.next_level_gap)}</p>` : ''
+  }${conf ? `<p class="muted small">판정 신뢰도: ${conf}</p>` : ''}`;
   const li = (arr) => (arr?.length ? arr.map((x) => `<li>${esc(x)}</li>`).join('') : '<li class="muted">-</li>');
   $('#strengths').innerHTML = li(summary.key_strengths);
   $('#weaknesses').innerHTML = li(summary.key_weaknesses);
@@ -562,6 +565,7 @@ function questionCard(a, i) {
     body += `
       <div class="scores">${scores}</div>
       <p>${esc(r.feedback)}</p>
+      ${r.level_reasoning ? `<p class="small"><b>등급 근거:</b> ${esc(r.level_reasoning)}</p>` : ''}
       ${r.pronunciation_notes ? `<p class="small"><b>발음/억양:</b> ${esc(r.pronunciation_notes)}</p>` : ''}
       <div class="grid2"><div><b class="small">잘한 점</b><ul>${(r.strengths || []).map((s) => `<li>${esc(s)}</li>`).join('')}</ul></div>
       <div><b class="small">고칠 점</b><ul>${(r.improvements || []).map((s) => `<li>${esc(s)}</li>`).join('')}</ul></div></div>
