@@ -39,6 +39,7 @@ npm start                 # http://localhost:3000
 | 환경 변수 | 설명 | 기본값 |
 | --- | --- | --- |
 | `GEMINI_API_KEY` | Gemini API 키 | (필수) |
+| `GEMINI_API_KEYS` | 보조 키까지 쉼표로 나열. 크레딧 소진·키 오류 때만 다음 키로 넘어감 (한도 초과 429 때는 안 넘어감) | |
 | `GEMINI_MODEL` | 오디오 입력을 지원하는 Gemini 모델 | `gemini-3.8-flash` |
 | `GEMINI_MOCK` | `1`이면 API 호출 없이 가짜 결과 | `0` |
 | `PORT` | 서버 포트 | `3000` |

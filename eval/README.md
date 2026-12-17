@@ -7,7 +7,8 @@ AI Hub "한국인의 주제적응형 영어말하기 평가데이터"의 전문�
 ## 준비
 
 1. Node.js 22 이상, 이 저장소를 받은 폴더에서 실행
-2. `.env.example`을 `.env`로 복사하고 `GEMINI_API_KEY` 입력 ([Google AI Studio](https://aistudio.google.com/apikey))
+2. `.env.example`을 `.env`로 복사하고 `GEMINI_API_KEY` 입력 ([Google AI Studio](https://aistudio.google.com/apikey)).
+   내 키가 여러 개면 `GEMINI_API_KEYS=키1,키2`로 보조 키를 등록해 두면, 한 키의 크레딧이 떨어지거나(402) 키가 막혀도 다음 키로 이어서 채점해요. 한도 초과(429) 때는 넘어가지 않아요
 3. `.env`에 데이터 폴더도 넣어 두면 `--data`를 생략할 수 있어요: `OPIC_DATA_DIR=D:\Desktop\OPIC\정리`
 
 ## 실행 (PowerShell)

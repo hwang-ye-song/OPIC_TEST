@@ -11,7 +11,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
-import { callGemini, gradeAnswer, buildSummaryLines, localOverallLevel, SUMMARY_SCHEMA } from '../src/grader.js';
+import { apiKeys, callGemini, gradeAnswer, buildSummaryLines, localOverallLevel, SUMMARY_SCHEMA } from '../src/grader.js';
 import { SUMMARY_SYSTEM, summaryUserPrompt } from '../src/prompts.js';
 import {
   parseCsv, toCsv, usableRows, sampleItems, sampleSpeakers, gradeAgreement, pearson, spearman, mae,
@@ -122,7 +122,8 @@ function mimeOf(p) {
 async function cmdRun() {
   if (!fs.existsSync(F.sample)) die('먼저 sample 명령으로 표본을 만드세요.');
   const mock = process.env.GEMINI_MOCK === '1';
-  if (!mock && !process.env.GEMINI_API_KEY) die('.env 에 GEMINI_API_KEY 를 넣고 node --env-file=.env 로 실행하세요.');
+  if (!mock && !apiKeys().length) die('.env 에 GEMINI_API_KEY(또는 GEMINI_API_KEYS) 를 넣고 node --env-file=.env 로 실행하세요.');
+  if (!mock) console.log(`API 키 ${apiKeys().length}개 (크레딧 소진·키 오류 때만 다음 키로 넘어가요)`);
   if (!opt.data) die('--data 로 정리 폴더를 지정하세요 (또는 .env 에 OPIC_DATA_DIR).');
 
   const meta = readJson(F.meta, { mode: 'item' });
@@ -208,7 +209,7 @@ async function cmdRun() {
         const status = err.httpStatus ?? 0;
         if ([400, 401, 402, 403, 404].includes(status) && /key|credit|billing|permission|not found|model/i.test(err.message)) {
           // 키·결제·모델 설정 문제는 모든 문항에서 똑같이 실패하므로 기록하지 않고 바로 멈춘다
-          console.log(`\n설정 문제로 멈춰요: ${err.message}\n키나 결제 설정을 고친 뒤 같은 명령을 다시 실행하세요. (이 문항은 실패로 기록하지 않았어요)`);
+          console.log(`\n설정 문제로 멈춰요 (등록된 키 ${apiKeys().length}개 모두 실패): ${err.message}\n키나 결제 설정을 고친 뒤 같은 명령을 다시 실행하세요. (이 문항은 실패로 기록하지 않았어요)`);
           out.end();
           return summaryLine();
         }

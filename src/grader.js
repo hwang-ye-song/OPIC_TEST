@@ -72,28 +72,60 @@ export function normalizeMime(mime = '') {
   return 'audio/webm';
 }
 
+// 키 목록: GEMINI_API_KEYS=키1,키2 (앞에서부터 사용) 또는 GEMINI_API_KEY 하나
+export function apiKeys(env = process.env) {
+  const list = [env.GEMINI_API_KEYS, env.GEMINI_API_KEY]
+    .filter(Boolean)
+    .flatMap((v) => v.split(','))
+    .map((k) => k.trim())
+    .filter(Boolean);
+  return [...new Set(list)];
+}
+
+// 크레딧 소진(402), 잘못되었거나 막힌 키(400 API_KEY_INVALID, 401, 403)일 때만 다음 키로 넘어간다.
+// 한도 초과(429)는 넘기지 않는다: 같은 사용자의 키라도 한도를 늘리려고 돌려 쓰면 Google 약관 위반이다.
+export function isKeyProblem(status, message = '') {
+  if (status === 402 || status === 401 || status === 403) return true;
+  return status === 400 && /api[_ ]?key|credit|billing/i.test(message);
+}
+
+let activeKey = 0; // 마지막으로 성공한 키부터 다시 쓴다
+
 export async function callGemini({ system, parts, schema, model: modelOverride }) {
-  const key = process.env.GEMINI_API_KEY;
-  if (!key) {
+  const keys = apiKeys();
+  if (!keys.length) {
     const err = new Error('GEMINI_API_KEY가 설정되어 있지 않습니다. .env 파일을 확인하세요.');
     err.status = 500;
     throw err;
   }
   const model = modelOverride || process.env.GEMINI_MODEL || 'gemini-3.8-flash';
-  const res = await fetch(`${API_BASE}/${encodeURIComponent(model)}:generateContent`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
-    body: JSON.stringify({
-      systemInstruction: { parts: [{ text: system }] },
-      contents: [{ role: 'user', parts }],
-      generationConfig: {
-        temperature: 0.1, // 같은 답변에 같은 점수가 나오도록 낮게
-        responseMimeType: 'application/json',
-        responseSchema: schema,
-      },
-    }),
+  const body = JSON.stringify({
+    systemInstruction: { parts: [{ text: system }] },
+    contents: [{ role: 'user', parts }],
+    generationConfig: {
+      temperature: 0.1, // 같은 답변에 같은 점수가 나오도록 낮게
+      responseMimeType: 'application/json',
+      responseSchema: schema,
+    },
   });
-  const data = await res.json().catch(() => ({}));
+
+  let res;
+  let data;
+  for (let tried = 0; tried < keys.length; tried++) {
+    const idx = (activeKey + tried) % keys.length;
+    res = await fetch(`${API_BASE}/${encodeURIComponent(model)}:generateContent`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-goog-api-key': keys[idx] },
+      body,
+    });
+    data = await res.json().catch(() => ({}));
+    if (res.ok || !isKeyProblem(res.status, data?.error?.message)) {
+      if (idx !== activeKey) console.warn(`[gemini] ${activeKey + 1}번 키를 쓸 수 없어 ${idx + 1}번 키로 바꿨어요.`);
+      activeKey = idx;
+      break;
+    }
+    console.warn(`[gemini] ${idx + 1}번 키 오류 (${res.status}): ${data?.error?.message ?? ''}`);
+  }
   if (!res.ok) {
     const err = new Error(`Gemini API 오류 (${res.status}): ${data?.error?.message || res.statusText}`);
     err.status = 502;
