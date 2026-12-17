@@ -57,6 +57,7 @@ npm start                 # http://localhost:3000
 server.js            Express 서버 (정적 파일 + API)
 src/questions.js     문제 은행, 서베이/자가평가 정의, 시험지 생성
 src/grader.js        Gemini 호출, 채점 프롬프트와 응답 스키마
+eval/                AI Hub 전문가 점수로 Gemini 채점 정확도 측정 (eval/README.md)
 public/              화면 (index.html, app.js, style.css)
 test/                단위 테스트 (npm test)
 ```

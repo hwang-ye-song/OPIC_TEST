@@ -9,7 +9,8 @@
     "start": "node --env-file-if-exists=.env server.js",
     "dev": "node --watch --env-file-if-exists=.env server.js",
     "mock": "GEMINI_MOCK=1 node server.js",
-    "test": "node --test test/*.test.js"
+    "test": "node --test test/*.test.js",
+    "eval": "node --env-file-if-exists=.env eval/baseline.mjs"
   },
   "engines": { "node": ">=22" },
   "dependencies": {
