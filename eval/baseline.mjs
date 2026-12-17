@@ -201,6 +201,12 @@ async function cmdRun() {
       } catch (err) {
         if (!mock) { state.used++; saveState(); }
         const status = err.httpStatus ?? 0;
+        if ([400, 401, 402, 403, 404].includes(status) && /key|credit|billing|permission|not found|model/i.test(err.message)) {
+          // 키·결제·모델 설정 문제는 모든 문항에서 똑같이 실패하므로 기록하지 않고 바로 멈춘다
+          console.log(`\n설정 문제로 멈춰요: ${err.message}\n키나 결제 설정을 고친 뒤 같은 명령을 다시 실행하세요. (이 문항은 실패로 기록하지 않았어요)`);
+          out.end();
+          return summaryLine();
+        }
         if (status === 429) {
           const q = quotaInfo(err);
           if (q.daily) { stopForToday(`Google 무료 등급 하루 한도에 걸렸어요. (${q.ids || '일일 한도'})`); out.end(); return summaryLine(); }
