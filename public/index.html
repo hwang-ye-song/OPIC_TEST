@@ -1,0 +1,183 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>OPIc 모의고사 · 음성 자동 채점</title>
+  <link rel="stylesheet" href="/style.css" />
+</head>
+<body>
+  <header class="top">
+    <h1>OPIc 모의고사</h1>
+    <ol id="steps" class="steps">
+      <li data-step="survey">Background Survey</li>
+      <li data-step="self">Self Assessment</li>
+      <li data-step="setup">Pre-Test Setup</li>
+      <li data-step="exam">Test</li>
+      <li data-step="result">Result</li>
+    </ol>
+    <span id="modeBadge" class="badge"></span>
+  </header>
+
+  <main>
+    <!-- 0. 시작 -->
+    <section id="screen-start" class="screen">
+      <div class="card">
+        <h2>모의고사 안내</h2>
+        <p>실제 시험과 같은 순서로 진행됩니다.</p>
+        <ol class="flow">
+          <li><b>Background Survey</b>: 출제 주제를 고르는 설문 (Part 4에서 12개 이상 선택)</li>
+          <li><b>Self Assessment</b>: 6단계 중 내 수준 선택 → 문제 난이도 결정</li>
+          <li><b>Pre-Test Setup</b>: 마이크 점검과 샘플 문항 (채점 안 함)</li>
+          <li><b>1차 7문항</b> → <b>난이도 재조정</b> → <b>2차 8문항</b> (전체 40분)</li>
+        </ol>
+        <p class="muted small">질문은 음성으로만 나오며, 재생이 끝나고 5초 안에 한 번 다시 들을 수 있습니다. 이전 문항으로 돌아갈 수 없습니다.</p>
+
+        <label class="field">
+          <span>목표 등급</span>
+          <select id="targetLevel"></select>
+          <small>피드백을 이 목표에 맞춰 줍니다. 판정 등급은 목표와 무관하게 매겨집니다.</small>
+        </label>
+
+        <label class="check">
+          <input type="checkbox" id="practiceMode" />
+          연습 모드 (질문 텍스트 보기, 다시 듣기 제한 없음, 다시 녹음 가능)
+        </label>
+
+        <button id="startBtn" class="primary">시작하기</button>
+      </div>
+
+      <div class="card" id="historyCard" hidden>
+        <h2>지난 결과</h2>
+        <ul id="historyList" class="history"></ul>
+      </div>
+    </section>
+
+    <!-- 1. Background Survey -->
+    <section id="screen-survey" class="screen" hidden>
+      <div class="card">
+        <h2>Background Survey</h2>
+        <p class="muted small">답변에 따라 출제 주제가 정해집니다. 아직 문제 은행이 없는 항목(회색 점)은 선택 개수에는 포함되지만 출제되지 않습니다.</p>
+        <div id="surveyParts"></div>
+        <div class="sticky-bar">
+          <span id="surveyCount"></span>
+          <button id="surveyNext" class="primary" disabled>다음 →</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- 2. Self Assessment -->
+    <section id="screen-self" class="screen" hidden>
+      <div class="card">
+        <h2>Self Assessment</h2>
+        <p class="muted small">내 영어 말하기 수준과 가장 가까운 단계를 고르세요. 선택한 단계에 따라 문제 난이도가 달라집니다.</p>
+        <div id="selfList" class="self-list"></div>
+        <div class="nav"><button id="selfNext" class="primary" disabled>다음 →</button></div>
+      </div>
+    </section>
+
+    <!-- 3. Pre-Test Setup -->
+    <section id="screen-setup" class="screen" hidden>
+      <div class="card">
+        <h2>Pre-Test Setup</h2>
+        <h3>1. 마이크 점검</h3>
+        <p class="muted small">녹음 버튼을 누르고 아무 말이나 3초간 해 본 뒤 재생해서 들리는지 확인하세요.</p>
+        <div class="row">
+          <button id="micTestBtn">● 3초 녹음</button>
+          <audio id="micTestAudio" controls hidden></audio>
+          <span id="micStatus" class="muted small"></span>
+        </div>
+        <h3>2. 샘플 문항 (채점 안 함)</h3>
+        <p class="muted small">실제 문항과 같은 방식으로 진행해 보세요. 질문 재생 → 5초 안에 다시 듣기 → 자동으로 녹음 시작.</p>
+        <button id="sampleBtn">샘플 문항 해 보기</button>
+        <div class="nav"><button id="setupNext" class="primary">시험 시작 →</button></div>
+        <p id="setupError" class="error"></p>
+      </div>
+    </section>
+
+    <!-- 4. 시험 진행 (샘플 문항도 이 화면을 씀) -->
+    <section id="screen-exam" class="screen" hidden>
+      <div class="card exam">
+        <div class="exam-head">
+          <span id="sessionLabel" class="pill"></span>
+          <span id="qCounter" class="counter"></span>
+          <span class="timer-box">남은 시간 <b id="totalTimer">40:00</b></span>
+        </div>
+        <div class="progress"><div id="progressBar"></div></div>
+
+        <div class="stage">
+          <div id="avatar" class="avatar"><div class="face">🎧</div><div class="waves"><i></i><i></i><i></i></div></div>
+          <div id="status" class="status"></div>
+          <div class="q-controls">
+            <button id="playBtn" class="primary">▶ Play</button>
+            <button id="replayBtn" disabled>↻ Replay</button>
+          </div>
+          <p id="qText" class="q-text" hidden></p>
+        </div>
+
+        <div class="rec">
+          <span id="recDot" class="rec-dot"></span>
+          <span id="recLabel" class="muted">대기 중</span>
+          <span id="recTimer" class="timer">0:00</span>
+          <button id="recStartBtn" class="ghost">지금 답변 시작</button>
+        </div>
+        <div id="practiceTools" class="practice" hidden>
+          <button id="retryBtn" class="ghost">다시 녹음</button>
+          <audio id="preview" controls hidden></audio>
+        </div>
+
+        <div class="nav">
+          <button id="nextBtn" class="primary" disabled>Next →</button>
+        </div>
+        <p id="examError" class="error"></p>
+      </div>
+    </section>
+
+    <!-- 5. 난이도 재조정 -->
+    <section id="screen-adjust" class="screen" hidden>
+      <div class="card">
+        <h2>난이도 재조정</h2>
+        <p>1차 7문항이 끝났습니다. 남은 8문항의 난이도를 고르세요.</p>
+        <div class="adjust">
+          <button data-adjust="-1">쉬운 질문</button>
+          <button data-adjust="0">비슷한 질문</button>
+          <button data-adjust="1">어려운 질문</button>
+        </div>
+        <p class="muted small">남은 시간은 계속 흐르고 있습니다.</p>
+      </div>
+    </section>
+
+    <!-- 6. 채점 대기 -->
+    <section id="screen-grading" class="screen" hidden>
+      <div class="card center">
+        <h2>채점 중…</h2>
+        <p id="gradingStatus" class="muted"></p>
+        <div class="progress"><div id="gradingBar"></div></div>
+      </div>
+    </section>
+
+    <!-- 7. 결과 -->
+    <section id="screen-result" class="screen" hidden>
+      <div class="card result-hero">
+        <div>
+          <div class="muted">예상 등급</div>
+          <div id="overallLevel" class="level"></div>
+          <div id="targetCompare" class="muted"></div>
+        </div>
+        <div id="summaryText" class="summary"></div>
+      </div>
+      <div class="grid3">
+        <div class="card"><h3>강점</h3><ul id="strengths"></ul></div>
+        <div class="card"><h3>약점</h3><ul id="weaknesses"></ul></div>
+        <div class="card"><h3>학습 계획</h3><ul id="plan"></ul></div>
+      </div>
+      <h2 class="section-title">문항별 결과</h2>
+      <div id="questionResults"></div>
+      <div class="nav"><button id="homeBtn" class="primary">처음으로</button></div>
+      <p class="muted small disclaimer">AI가 추정한 등급이며 실제 OPIc 공식 성적과 다를 수 있습니다. 1번 자기소개는 실제 시험처럼 최종 등급 계산에서 제외합니다.</p>
+    </section>
+  </main>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>
