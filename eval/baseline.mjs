@@ -139,7 +139,12 @@ async function cmdRun() {
 
   // 할 일 목록: 문항 채점 → (화자 모드면) 화자별 종합 판정
   const done = (key) => results.get(key)?.ok || (results.has(key) && !opt['retry-errors']);
-  const jobs = sample.filter((r) => !done(r[COL.wav])).map((r) => ({ kind: 'item', key: r[COL.wav], row: r }));
+  // 등급을 번갈아 가며 채점해서, 하루 한도로 중간에 멈춰도 그때까지의 결과가 등급별로 고르게 쌓이게 한다
+  const byGrade = HUB_GRADES.map((g) => sample.filter((r) => r[COL.grade] === g && !done(r[COL.wav])));
+  const pending = [];
+  for (let i = 0; byGrade.some((q) => i < q.length); i++) byGrade.forEach((q) => q[i] && pending.push(q[i]));
+  const ordered = meta.mode === 'item' ? pending : sample.filter((r) => !done(r[COL.wav]));
+  const jobs = ordered.map((r) => ({ kind: 'item', key: r[COL.wav], row: r }));
   if (meta.mode === 'speaker') {
     for (const s of new Set(sample.map((r) => r[COL.speaker]))) {
       if (!done(`summary:${s}`)) jobs.push({ kind: 'summary', key: `summary:${s}`, speaker: s });
