@@ -220,7 +220,7 @@ async function cmdRun() {
           await sleep(ms);
           if (attempt < 6) continue;
         } else if ((status >= 500 || status === 0 || status === 200) && attempt < 4) {
-          const ms = 15000 * attempt;
+          const ms = 60000 * attempt; // 503 재시도도 무료 요청 수에 들어가서 길게 기다렸다 보낸다
           console.log(`  일시 오류(${status || '네트워크'}), ${ms / 1000}초 뒤 다시: ${err.message}`);
           await sleep(ms);
           continue;
