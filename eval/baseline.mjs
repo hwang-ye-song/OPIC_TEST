@@ -103,8 +103,12 @@ function quotaInfo(err) {
 const SCORE_KEYS = ['task_completion', 'fluency', 'comprehensibility', 'grammar', 'vocabulary', 'discourse'];
 function loadCsvResults(file, name) {
   const map = new Map();
+  const keyFile = path.join(path.dirname(file), 'answer_key_do_not_share.csv');
+  const idToWav = fs.existsSync(keyFile) ? new Map(parseCsv(fs.readFileSync(keyFile, 'utf8')).map((r) => [r.id, r.wav_path])) : new Map();
   for (const r of parseCsv(fs.readFileSync(file, 'utf8'))) {
     const level = String(r.estimated_level ?? '').trim().toUpperCase();
+    const id = String(r.id ?? '').trim().padStart(3, '0');
+    r.wav_path = r.wav_path || idToWav.get(id);
     if (!r.wav_path || !level) continue;
     const scores = Object.fromEntries(SCORE_KEYS.map((k) => [k, parseFloat(r[k])]));
     map.set(r.wav_path, { key: r.wav_path, kind: 'item', ok: OPIC_LEVELS.includes(level), model: name, result: { estimated_level: level, scores } });
@@ -396,7 +400,8 @@ function cmdExport() {
     '',
     '아래 "시스템 지시문"을 새 대화의 첫 메시지(또는 시스템/커스텀 지시)로 넣고,',
     '문항마다 음성 파일을 첨부한 뒤 "문항별 메시지"의 빈칸을 items.csv 값으로 채워 보내세요.',
-    '응답 JSON에서 scores 6개와 estimated_level 을 results.csv 의 같은 wav_path 줄에 적으면 됩니다.',
+    '응답 JSON에서 scores 6개와 estimated_level 을 results.csv 의 같은 id 줄에 적으면 됩니다.\n',
+    '음성은 audio 폴더의 번호 파일(001.wav ...)을 올리세요. 원본 파일 이름에는 전문가 등급이 들어 있어요.',
     '',
     '## 시스템 지시문',
     '',
@@ -420,20 +425,31 @@ function cmdExport() {
   ].join('\n');
   fs.writeFileSync(path.join(dir, 'prompt.md'), prompt);
 
-  const items = sample.map((r) => ({
-    wav_path: r[COL.wav],
-    audio_file: path.join(dataDir, ...r[COL.wav].split(/[\\/]/)),
-    question_no: Number(r[COL.qno]),
-    question_type: r.question_type,
-    prompt: r.prompt,
-    duration_s: r.duration_s,
-  }));
+  // 파일 이름·경로에 전문가 등급이 들어 있어서, 번호만 붙인 음성 복사본을 만든다.
+  // 순서도 등급을 번갈아 섞어서 앞에서부터 일부만 채점해도 등급이 고르게 된다.
+  const byGrade = HUB_GRADES.map((g) => sample.filter((r) => r[COL.grade] === g));
+  const ordered = [];
+  for (let i = 0; byGrade.some((q) => i < q.length); i++) byGrade.forEach((q) => q[i] && ordered.push(q[i]));
+  const audioDir = path.join(dir, 'audio');
+  fs.mkdirSync(audioDir, { recursive: true });
+  const pad = (n) => String(n).padStart(3, '0');
+  let missing = 0;
+  const items = ordered.map((r, i) => {
+    const id = pad(i + 1);
+    const src = opt.data ? path.join(opt.data, ...r[COL.wav].split(/[\\/]/)) : '';
+    const dst = path.join(audioDir, `${id}${path.extname(r[COL.wav]) || '.wav'}`);
+    if (src && fs.existsSync(src)) { if (!fs.existsSync(dst)) fs.copyFileSync(src, dst); } else missing++;
+    return { id, audio_file: dst, question_no: Number(r[COL.qno]), question_type: r.question_type, prompt: r.prompt, duration_s: r.duration_s };
+  });
   fs.writeFileSync(path.join(dir, 'items.csv'), '\ufeff' + toCsv(items, Object.keys(items[0])));
-  // 전문가 등급은 양식에 넣지 않는다 (채점할 때 정답이 보이지 않게)
-  const blank = sample.map((r) => ({ wav_path: r[COL.wav] }));
-  fs.writeFileSync(path.join(dir, 'results.csv'), '\ufeff' + toCsv(blank, ['wav_path', ...SCORE_KEYS, 'estimated_level']));
+  // 번호 ↔ 원본 경로 대응표. 채점하는 모델에는 보여 주지 않는다.
+  fs.writeFileSync(path.join(dir, 'answer_key_do_not_share.csv'), '\ufeff' + toCsv(ordered.map((r, i) => ({ id: pad(i + 1), wav_path: r[COL.wav] })), ['id', 'wav_path']));
+  if (!fs.existsSync(path.join(dir, 'results.csv')) || opt.force) {
+    fs.writeFileSync(path.join(dir, 'results.csv'), '\ufeff' + toCsv(items.map((x) => ({ id: x.id })), ['id', ...SCORE_KEYS, 'estimated_level']));
+  }
+  if (missing) console.log(`음성 ${missing}개를 찾지 못했어요. --data 를 확인하세요.`);
 
-  console.log(`저장: ${dir}\n  prompt.md   지시문\n  items.csv   문항 ${items.length}개 (음성 경로, 질문)\n  results.csv 빈 결과 양식 (wav_path, 점수 6개, estimated_level)`);
+  console.log(`저장: ${dir}\n  prompt.md   지시문\n  audio\\      번호만 붙인 음성 복사본 (001.wav ~)\n  items.csv   문항 ${items.length}개 (번호, 음성 경로, 질문) — 등급 정보 없음\n  results.csv 빈 결과 양식 (id, 점수 6개, estimated_level)\n  answer_key_do_not_share.csv  번호 ↔ 원본 대응표 (채점 모델에 보여 주지 마세요)`);
   console.log(`채운 뒤 비교: node --env-file=.env eval/baseline.mjs report --from-csv "${path.join(dir, 'results.csv')}" --name 모델이름`);
 }
 

@@ -49,13 +49,15 @@ speaker 모드 표본은 `--out eval/out-speaker`처럼 폴더를 따로 쓰세�
 
 ```powershell
 node --env-file=.env eval/baseline.mjs export     # eval/out/export/ 에 prompt.md, items.csv, results.csv
-# results.csv 의 각 줄(wav_path)에 점수 6개와 estimated_level(NL~AL)을 채운 뒤
+# results.csv 의 각 줄(id)에 점수 6개와 estimated_level(NL~AL)을 채운 뒤
 node --env-file=.env eval/baseline.mjs report --from-csv eval/out/export/results.csv --name astra   # → eval/out/report-astra.md
 ```
 
 - `prompt.md`: Gemini에 보내는 것과 같은 시스템 지시문과 문항별 메시지 양식
-- `items.csv`: 문항마다 음성 파일 전체 경로, 질문, 길이
-- `results.csv`: 빈 결과 양식. 채점 중에 정답이 보이지 않게 전문가 등급은 넣지 않았어요. 일부만 채워도 채운 문항만으로 리포트가 나와요
+- `audio\`: 번호만 붙인 음성 복사본(001.wav ~). 원본 경로와 파일 이름에 전문가 등급이 들어 있어서, 채점 모델에는 이 파일을 올려야 해요
+- `items.csv`: 번호, 음성 경로, 질문, 길이. 등급을 번갈아 섞어 둬서 앞에서부터 일부만 해도 등급이 고르게 돼요
+- `results.csv`: 빈 결과 양식 (id, 점수 6개, estimated_level). 일부만 채워도 채운 문항만으로 리포트가 나와요
+- `answer_key_do_not_share.csv`: 번호 ↔ 원본 대응표. report가 쓰는 파일이라 채점 모델에는 주지 마세요
 
 ## 무료 등급으로 돌리기
 
