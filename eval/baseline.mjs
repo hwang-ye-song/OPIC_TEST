@@ -14,7 +14,7 @@ import { parseArgs } from 'node:util';
 import { apiKeys, callGemini, gradeAnswer, buildSummaryLines, localOverallLevel, SUMMARY_SCHEMA, QUESTION_SCHEMA } from '../src/grader.js';
 import { SUMMARY_SYSTEM, summaryUserPrompt, QUESTION_SYSTEM, questionUserPrompt } from '../src/prompts.js';
 import {
-  parseCsv, toCsv, usableRows, sampleItems, sampleSpeakers, gradeAgreement, pearson, spearman, mae,
+  parseCsv, toCsv, rng, shuffle, usableRows, sampleItems, sampleSpeakers, gradeAgreement, pearson, spearman, mae,
   COL, HUB_GRADES, GEMINI_TO_HUB, OPIC_LEVELS, DIMENSIONS,
 } from './lib.mjs';
 
@@ -34,6 +34,7 @@ const { values: opt, positionals } = parseArgs({
     force: { type: 'boolean', default: false },
     'from-csv': { type: 'string' }, // 다른 모델로 따로 채점한 결과 CSV (export 양식)
     name: { type: 'string', default: 'external' },
+    'export-dir': { type: 'string' }, // 채점 모델에 보여 줄 파일만 둘 폴더
   },
 });
 const cmd = positionals[0];
@@ -103,8 +104,8 @@ function quotaInfo(err) {
 const SCORE_KEYS = ['task_completion', 'fluency', 'comprehensibility', 'grammar', 'vocabulary', 'discourse'];
 function loadCsvResults(file, name) {
   const map = new Map();
-  const keyFile = path.join(path.dirname(file), 'answer_key_do_not_share.csv');
-  const idToWav = fs.existsSync(keyFile) ? new Map(parseCsv(fs.readFileSync(keyFile, 'utf8')).map((r) => [r.id, r.wav_path])) : new Map();
+  const keyFile = [path.join(OUT, 'answer_key_do_not_share.csv'), path.join(path.dirname(file), 'answer_key_do_not_share.csv')].find((f) => fs.existsSync(f)) ?? '';
+  const idToWav = keyFile ? new Map(parseCsv(fs.readFileSync(keyFile, 'utf8')).map((r) => [r.id, r.wav_path])) : new Map();
   for (const r of parseCsv(fs.readFileSync(file, 'utf8'))) {
     const level = String(r.estimated_level ?? '').trim().toUpperCase();
     const id = String(r.id ?? '').trim().padStart(3, '0');
@@ -391,7 +392,8 @@ function cmdReport() {
 function cmdExport() {
   if (!fs.existsSync(F.sample)) die('먼저 sample 명령으로 표본을 만드세요.');
   const sample = parseCsv(fs.readFileSync(F.sample, 'utf8'));
-  const dir = path.join(OUT, 'export');
+  const dir = path.resolve(opt['export-dir'] || path.join(OUT, 'export'));
+  const keyFile = path.join(OUT, 'answer_key_do_not_share.csv'); // 정답 대응표는 내보내는 폴더 밖에 둔다
   fs.mkdirSync(dir, { recursive: true });
   const dataDir = opt.data || '(정리 폴더)';
 
@@ -429,7 +431,9 @@ function cmdExport() {
   // 순서도 등급을 번갈아 섞어서 앞에서부터 일부만 채점해도 등급이 고르게 된다.
   const byGrade = HUB_GRADES.map((g) => sample.filter((r) => r[COL.grade] === g));
   const ordered = [];
-  for (let i = 0; byGrade.some((q) => i < q.length); i++) byGrade.forEach((q) => q[i] && ordered.push(q[i]));
+  // 다섯 개 묶음마다 등급이 하나씩 들어가되, 묶음 안 순서는 섞어서 규칙이 보이지 않게 한다
+  const rand = rng(Number(opt.seed) + 1);
+  for (let i = 0; byGrade.some((q) => i < q.length); i++) ordered.push(...shuffle(byGrade.map((q) => q[i]).filter(Boolean), rand));
   const audioDir = path.join(dir, 'audio');
   fs.mkdirSync(audioDir, { recursive: true });
   const pad = (n) => String(n).padStart(3, '0');
@@ -443,13 +447,13 @@ function cmdExport() {
   });
   fs.writeFileSync(path.join(dir, 'items.csv'), '\ufeff' + toCsv(items, Object.keys(items[0])));
   // 번호 ↔ 원본 경로 대응표. 채점하는 모델에는 보여 주지 않는다.
-  fs.writeFileSync(path.join(dir, 'answer_key_do_not_share.csv'), '\ufeff' + toCsv(ordered.map((r, i) => ({ id: pad(i + 1), wav_path: r[COL.wav] })), ['id', 'wav_path']));
+  fs.writeFileSync(keyFile, '\ufeff' + toCsv(ordered.map((r, i) => ({ id: pad(i + 1), wav_path: r[COL.wav] })), ['id', 'wav_path']));
   if (!fs.existsSync(path.join(dir, 'results.csv')) || opt.force) {
     fs.writeFileSync(path.join(dir, 'results.csv'), '\ufeff' + toCsv(items.map((x) => ({ id: x.id })), ['id', ...SCORE_KEYS, 'estimated_level']));
   }
   if (missing) console.log(`음성 ${missing}개를 찾지 못했어요. --data 를 확인하세요.`);
 
-  console.log(`저장: ${dir}\n  prompt.md   지시문\n  audio\\      번호만 붙인 음성 복사본 (001.wav ~)\n  items.csv   문항 ${items.length}개 (번호, 음성 경로, 질문) — 등급 정보 없음\n  results.csv 빈 결과 양식 (id, 점수 6개, estimated_level)\n  answer_key_do_not_share.csv  번호 ↔ 원본 대응표 (채점 모델에 보여 주지 마세요)`);
+  console.log(`저장: ${dir}\n  prompt.md   지시문\n  audio\\      번호만 붙인 음성 복사본 (001.wav ~)\n  items.csv   문항 ${items.length}개 (번호, 음성 경로, 질문) — 등급 정보 없음\n  results.csv 빈 결과 양식 (id, 점수 6개, estimated_level)\n  정답 대응표: ${keyFile} (이 폴더 밖에 따로 둠)`);
   console.log(`채운 뒤 비교: node --env-file=.env eval/baseline.mjs report --from-csv "${path.join(dir, 'results.csv')}" --name 모델이름`);
 }
 
