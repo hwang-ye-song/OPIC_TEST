@@ -15,7 +15,7 @@ const STR = { type: 'STRING' };
 const STR_LIST = { type: 'ARRAY', items: STR };
 const INT = { type: 'INTEGER' };
 
-const QUESTION_SCHEMA = ordered({
+export const QUESTION_SCHEMA = ordered({
   transcript: STR,
   audio_quality: { type: 'STRING', enum: ['clear', 'noisy', 'silent', 'mostly_korean'] },
   task_check: ordered({
@@ -51,7 +51,7 @@ const QUESTION_SCHEMA = ordered({
   feedback: STR,
 });
 
-const SUMMARY_SCHEMA = ordered({
+export const SUMMARY_SCHEMA = ordered({
   floor_evidence: STR,
   ceiling_evidence: STR,
   overall_level: { type: 'STRING', enum: LEVELS },
@@ -72,31 +72,65 @@ export function normalizeMime(mime = '') {
   return 'audio/webm';
 }
 
-async function callGemini({ system, parts, schema }) {
-  const key = process.env.GEMINI_API_KEY;
-  if (!key) {
+// 키 목록: GEMINI_API_KEYS=키1,키2 (앞에서부터 사용) 또는 GEMINI_API_KEY 하나
+export function apiKeys(env = process.env) {
+  const list = [env.GEMINI_API_KEYS, env.GEMINI_API_KEY]
+    .filter(Boolean)
+    .flatMap((v) => v.split(','))
+    .map((k) => k.trim())
+    .filter(Boolean);
+  return [...new Set(list)];
+}
+
+// 크레딧 소진(402), 잘못되었거나 막힌 키(400 API_KEY_INVALID, 401, 403)일 때만 다음 키로 넘어간다.
+// 한도 초과(429)는 넘기지 않는다: 같은 사용자의 키라도 한도를 늘리려고 돌려 쓰면 Google 약관 위반이다.
+export function isKeyProblem(status, message = '') {
+  if (status === 402 || status === 401 || status === 403) return true;
+  return status === 400 && /api[_ ]?key|credit|billing/i.test(message);
+}
+
+let activeKey = 0; // 마지막으로 성공한 키부터 다시 쓴다
+
+export async function callGemini({ system, parts, schema, model: modelOverride }) {
+  const keys = apiKeys();
+  if (!keys.length) {
     const err = new Error('GEMINI_API_KEY가 설정되어 있지 않습니다. .env 파일을 확인하세요.');
     err.status = 500;
     throw err;
   }
-  const model = process.env.GEMINI_MODEL || 'gemini-3.8-flash';
-  const res = await fetch(`${API_BASE}/${encodeURIComponent(model)}:generateContent`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
-    body: JSON.stringify({
-      systemInstruction: { parts: [{ text: system }] },
-      contents: [{ role: 'user', parts }],
-      generationConfig: {
-        temperature: 0.1, // 같은 답변에 같은 점수가 나오도록 낮게
-        responseMimeType: 'application/json',
-        responseSchema: schema,
-      },
-    }),
+  const model = modelOverride || process.env.GEMINI_MODEL || 'gemini-3.8-flash';
+  const body = JSON.stringify({
+    systemInstruction: { parts: [{ text: system }] },
+    contents: [{ role: 'user', parts }],
+    generationConfig: {
+      temperature: 0.1, // 같은 답변에 같은 점수가 나오도록 낮게
+      responseMimeType: 'application/json',
+      responseSchema: schema,
+    },
   });
-  const data = await res.json().catch(() => ({}));
+
+  let res;
+  let data;
+  for (let tried = 0; tried < keys.length; tried++) {
+    const idx = (activeKey + tried) % keys.length;
+    res = await fetch(`${API_BASE}/${encodeURIComponent(model)}:generateContent`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-goog-api-key': keys[idx] },
+      body,
+    });
+    data = await res.json().catch(() => ({}));
+    if (res.ok || !isKeyProblem(res.status, data?.error?.message)) {
+      if (idx !== activeKey) console.warn(`[gemini] ${activeKey + 1}번 키를 쓸 수 없어 ${idx + 1}번 키로 바꿨어요.`);
+      activeKey = idx;
+      break;
+    }
+    console.warn(`[gemini] ${idx + 1}번 키 오류 (${res.status}): ${data?.error?.message ?? ''}`);
+  }
   if (!res.ok) {
     const err = new Error(`Gemini API 오류 (${res.status}): ${data?.error?.message || res.statusText}`);
     err.status = 502;
+    err.httpStatus = res.status; // 429(한도 초과) 판별용
+    err.details = data?.error?.details ?? [];
     throw err;
   }
   const text = data?.candidates?.[0]?.content?.parts?.map((p) => p.text || '').join('') || '';
@@ -105,6 +139,7 @@ async function callGemini({ system, parts, schema }) {
   } catch {
     const err = new Error('Gemini 응답을 JSON으로 읽지 못했습니다.');
     err.status = 502;
+    err.httpStatus = 200;
     throw err;
   }
 }
@@ -138,20 +173,7 @@ export async function summarizeExam({ items, targetLevel, selfLevel, adjust }) {
   const fallback = localOverallLevel(items);
   if (process.env.GEMINI_MOCK === '1') return mockSummary(fallback);
 
-  const lines = items
-    .map(({ question: q, result: r }) => {
-      if (!r) return `### Q${q.id} [${q.type}] 채점 실패`;
-      return [
-        `### Q${q.id} [${q.type}] ${q.topic}${q.id === 1 ? ' (판정 제외)' : ''}`,
-        `질문: ${q.text}`,
-        `문항 등급: ${r.estimated_level} / 점수: ${JSON.stringify(r.scores ?? {})}`,
-        `과제 수행: ${r.task_check?.performed ?? '-'} (${r.task_check?.note ?? ''})`,
-        `답변 형태: ${r.metrics?.text_type ?? '-'} / 시제: ${(r.metrics?.tenses_used ?? []).join(', ')} / 연결어: ${(r.metrics?.connectors_used ?? []).join(', ')}`,
-        `등급 근거: ${r.level_reasoning ?? '-'}`,
-        `받아쓰기: ${r.transcript}`,
-      ].join('\n');
-    })
-    .join('\n\n');
+  const lines = buildSummaryLines(items);
 
   try {
     return await callGemini({
@@ -168,6 +190,24 @@ export async function summarizeExam({ items, targetLevel, selfLevel, adjust }) {
       study_plan: [],
     };
   }
+}
+
+// 종합 판정 프롬프트에 넣을 문항별 요약. (기준선 측정 스크립트도 같은 형식을 쓴다)
+export function buildSummaryLines(items) {
+  return items
+    .map(({ question: q, result: r }) => {
+      if (!r) return `### Q${q.id} [${q.type}] 채점 실패`;
+      return [
+        `### Q${q.id} [${q.type}] ${q.topic}${q.id === 1 ? ' (판정 제외)' : ''}`,
+        `질문: ${q.text}`,
+        `문항 등급: ${r.estimated_level} / 점수: ${JSON.stringify(r.scores ?? {})}`,
+        `과제 수행: ${r.task_check?.performed ?? '-'} (${r.task_check?.note ?? ''})`,
+        `답변 형태: ${r.metrics?.text_type ?? '-'} / 시제: ${(r.metrics?.tenses_used ?? []).join(', ')} / 연결어: ${(r.metrics?.connectors_used ?? []).join(', ')}`,
+        `등급 근거: ${r.level_reasoning ?? '-'}`,
+        `받아쓰기: ${r.transcript}`,
+      ].join('\n');
+    })
+    .join('\n\n');
 }
 
 // ----- 화면 테스트용 가짜 채점 -----
