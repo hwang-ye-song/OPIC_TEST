@@ -43,6 +43,20 @@ node --env-file=.env eval/baseline.mjs report
 
 speaker 모드 표본은 `--out eval/out-speaker`처럼 폴더를 따로 쓰세요. 화자 1명당 16회 호출(문항 15 + 종합 1)이라 4명×5등급이면 320회예요.
 
+## 다른 모델과 비교하기
+
+같은 250문항을 다른 모델(웹 채팅 등)로 직접 채점해 보고 같은 지표로 비교할 수 있어요.
+
+```powershell
+node --env-file=.env eval/baseline.mjs export     # eval/out/export/ 에 prompt.md, items.csv, results.csv
+# results.csv 의 각 줄(wav_path)에 점수 6개와 estimated_level(NL~AL)을 채운 뒤
+node --env-file=.env eval/baseline.mjs report --from-csv eval/out/export/results.csv --name astra   # → eval/out/report-astra.md
+```
+
+- `prompt.md`: Gemini에 보내는 것과 같은 시스템 지시문과 문항별 메시지 양식
+- `items.csv`: 문항마다 음성 파일 전체 경로, 질문, 길이
+- `results.csv`: 빈 결과 양식. 채점 중에 정답이 보이지 않게 전문가 등급은 넣지 않았어요. 일부만 채워도 채운 문항만으로 리포트가 나와요
+
 ## 무료 등급으로 돌리기
 
 - 무료 한도(분당·하루 요청 수)는 모델과 프로젝트마다 다르고 문서에 숫자를 고정해 두지 않아요. [AI Studio 사용량 페이지](https://aistudio.google.com/rate-limit)에서 내 한도를 보고 `--rpm`, `--rpd`를 맞추세요. ([Rate limits 문서](https://ai.google.dev/gemini-api/docs/rate-limits))

@@ -11,8 +11,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
-import { apiKeys, callGemini, gradeAnswer, buildSummaryLines, localOverallLevel, SUMMARY_SCHEMA } from '../src/grader.js';
-import { SUMMARY_SYSTEM, summaryUserPrompt } from '../src/prompts.js';
+import { apiKeys, callGemini, gradeAnswer, buildSummaryLines, localOverallLevel, SUMMARY_SCHEMA, QUESTION_SCHEMA } from '../src/grader.js';
+import { SUMMARY_SYSTEM, summaryUserPrompt, QUESTION_SYSTEM, questionUserPrompt } from '../src/prompts.js';
 import {
   parseCsv, toCsv, usableRows, sampleItems, sampleSpeakers, gradeAgreement, pearson, spearman, mae,
   COL, HUB_GRADES, GEMINI_TO_HUB, OPIC_LEVELS, DIMENSIONS,
@@ -32,6 +32,8 @@ const { values: opt, positionals } = parseArgs({
     limit: { type: 'string', default: '0' },
     'retry-errors': { type: 'boolean', default: false },
     force: { type: 'boolean', default: false },
+    'from-csv': { type: 'string' }, // 다른 모델로 따로 채점한 결과 CSV (export 양식)
+    name: { type: 'string', default: 'external' },
   },
 });
 const cmd = positionals[0];
@@ -97,7 +99,21 @@ function quotaInfo(err) {
   return { daily: /PerDay/i.test(ids), ids: ids.trim(), retryMs };
 }
 
+// export 명령이 만든 양식에 다른 모델의 채점 결과를 채운 CSV를 results 와 같은 모양으로 읽는다
+const SCORE_KEYS = ['task_completion', 'fluency', 'comprehensibility', 'grammar', 'vocabulary', 'discourse'];
+function loadCsvResults(file, name) {
+  const map = new Map();
+  for (const r of parseCsv(fs.readFileSync(file, 'utf8'))) {
+    const level = String(r.estimated_level ?? '').trim().toUpperCase();
+    if (!r.wav_path || !level) continue;
+    const scores = Object.fromEntries(SCORE_KEYS.map((k) => [k, parseFloat(r[k])]));
+    map.set(r.wav_path, { key: r.wav_path, kind: 'item', ok: OPIC_LEVELS.includes(level), model: name, result: { estimated_level: level, scores } });
+  }
+  return map;
+}
+
 function loadResults() {
+  if (opt['from-csv']) return loadCsvResults(opt['from-csv'], opt.name);
   const map = new Map();
   if (!fs.existsSync(F.results)) return map;
   for (const line of fs.readFileSync(F.results, 'utf8').split('\n')) {
@@ -273,7 +289,7 @@ function cmdReport() {
 
   const L = [];
   const models = [...new Set(graded.map((x) => x.res.model))].join(', ');
-  L.push('# Gemini 채점 기준선', '');
+  L.push(`# 채점 기준선: ${[...new Set(graded.map((x) => x.res.model))].join(', ')}`, '');
   L.push(`- 모델: ${models} · 표본: ${meta.mode} 모드, split=${meta.split}, seed=${meta.seed}`);
   L.push(`- 채점 완료 ${graded.length}/${sample.length}문항 (실패 ${failed})`);
   L.push('- 정답: 문항 등급은 그 화자의 AI Hub 최종 등급(전문가 2인), 항목 점수는 전문가 2인 평균', '');
@@ -284,7 +300,7 @@ function cmdReport() {
   const ga = gradeAgreement(truth, pred);
   const rho = spearman(graded.map((x) => OPIC_LEVELS.indexOf(x.res.result.estimated_level)), truth.map((g) => HUB_GRADES.indexOf(g)));
   L.push('## 1. 문항 단위 등급 일치', '');
-  L.push('Gemini 등급(NL~AL)을 AI Hub 5단계로 바꿔 비교: NL·NM·NH→IG, IL→TL, IM1~3→TM, IH→TH, AL→NA', '');
+  L.push('모델 등급(NL~AL)을 AI Hub 5단계로 바꿔 비교: NL·NM·NH→IG, IL→TL, IM1~3→TM, IH→TH, AL→NA', '');
   L.push('| 지표 | 값 | 읽는 법 |', '|---|---|---|');
   L.push(`| QWK | **${num(ga.qwk)}** | 0.6 이상이면 쓸 만, 0.8 이상이면 사람 채점자 수준 |`);
   L.push(`| 정확 일치 | ${pct(ga.exact)} | 5단계가 똑같이 맞은 비율 |`);
@@ -292,7 +308,7 @@ function cmdReport() {
   L.push(`| MAE | ${num(ga.mae, 2)}단계 | 평균 몇 단계 틀리는지 |`);
   L.push(`| 치우침 | ${ga.bias >= 0 ? '+' : ''}${num(ga.bias, 2)}단계 | +면 Gemini가 후함, -면 짬 |`);
   L.push(`| Spearman (9단계 그대로) | ${num(rho)} | 대응표 없이 순서만 비교 |`, '');
-  L.push('혼동 행렬 (행: 전문가, 열: Gemini)', '');
+  L.push('혼동 행렬 (행: 전문가, 열: 모델)', '');
   L.push(`| | ${HUB_GRADES.join(' | ')} |`, `|---|${HUB_GRADES.map(() => '---').join('|')}|`);
   ga.confusion.forEach((row, i) => L.push(`| **${HUB_GRADES[i]}** | ${row.join(' | ')} |`));
   L.push('');
@@ -359,18 +375,75 @@ function cmdReport() {
   if (graded.length < 100) L.push(`- 표본이 ${graded.length}개라 지표가 흔들릴 수 있어요.`);
 
   const md = L.join('\n') + '\n';
-  fs.writeFileSync(F.report, md);
+  const reportPath = opt['from-csv'] ? path.join(OUT, `report-${opt.name}.md`) : F.report;
+  fs.writeFileSync(reportPath, md);
   console.log(md);
-  console.log(`저장: ${F.report}`);
+  console.log(`저장: ${reportPath}`);
 }
 
 // ----------------------------------------------------------------
-const commands = { sample: cmdSample, run: cmdRun, report: cmdReport };
+// ---------------------------------------------------------------- export
+// 다른 모델(웹 채팅 등)로 같은 표본을 직접 채점해 보려고, 지시문·문항 목록·빈 결과 양식을 파일로 꺼낸다.
+function cmdExport() {
+  if (!fs.existsSync(F.sample)) die('먼저 sample 명령으로 표본을 만드세요.');
+  const sample = parseCsv(fs.readFileSync(F.sample, 'utf8'));
+  const dir = path.join(OUT, 'export');
+  fs.mkdirSync(dir, { recursive: true });
+  const dataDir = opt.data || '(정리 폴더)';
+
+  const prompt = [
+    '# 채점 지시문 (Gemini 기준선과 같은 내용)',
+    '',
+    '아래 "시스템 지시문"을 새 대화의 첫 메시지(또는 시스템/커스텀 지시)로 넣고,',
+    '문항마다 음성 파일을 첨부한 뒤 "문항별 메시지"의 빈칸을 items.csv 값으로 채워 보내세요.',
+    '응답 JSON에서 scores 6개와 estimated_level 을 results.csv 의 같은 wav_path 줄에 적으면 됩니다.',
+    '',
+    '## 시스템 지시문',
+    '',
+    '```',
+    QUESTION_SYSTEM,
+    '',
+    '## 출력 형식',
+    '아래 키를 가진 JSON 하나로만 답한다. 필드 순서도 이대로 (근거 → 점수 → 등급 → 피드백).',
+    JSON.stringify(Object.keys(QUESTION_SCHEMA.properties)),
+    `scores: ${JSON.stringify(SCORE_KEYS)} 각 1~5 정수`,
+    `estimated_level: ${OPIC_LEVELS.join(' | ')} 중 하나`,
+    '```',
+    '',
+    '## 문항별 메시지 (음성 첨부와 함께)',
+    '',
+    '```',
+    questionUserPrompt({ question: { id: '{question_no}', type: '{question_type}', topic: '{question_type}', text: '{prompt}' }, durationSec: 0, targetLevel: '' })
+      .replace('약 0초', '약 {duration_s}초'),
+    '```',
+    '',
+  ].join('\n');
+  fs.writeFileSync(path.join(dir, 'prompt.md'), prompt);
+
+  const items = sample.map((r) => ({
+    wav_path: r[COL.wav],
+    audio_file: path.join(dataDir, ...r[COL.wav].split(/[\\/]/)),
+    question_no: Number(r[COL.qno]),
+    question_type: r.question_type,
+    prompt: r.prompt,
+    duration_s: r.duration_s,
+  }));
+  fs.writeFileSync(path.join(dir, 'items.csv'), '\ufeff' + toCsv(items, Object.keys(items[0])));
+  // 전문가 등급은 양식에 넣지 않는다 (채점할 때 정답이 보이지 않게)
+  const blank = sample.map((r) => ({ wav_path: r[COL.wav] }));
+  fs.writeFileSync(path.join(dir, 'results.csv'), '\ufeff' + toCsv(blank, ['wav_path', ...SCORE_KEYS, 'estimated_level']));
+
+  console.log(`저장: ${dir}\n  prompt.md   지시문\n  items.csv   문항 ${items.length}개 (음성 경로, 질문)\n  results.csv 빈 결과 양식 (wav_path, 점수 6개, estimated_level)`);
+  console.log(`채운 뒤 비교: node --env-file=.env eval/baseline.mjs report --from-csv "${path.join(dir, 'results.csv')}" --name 모델이름`);
+}
+
+const commands = { sample: cmdSample, run: cmdRun, report: cmdReport, export: cmdExport };
 if (!commands[cmd]) {
   console.log(`사용법: node --env-file=.env eval/baseline.mjs <sample|run|report> [옵션]
   sample  --data <정리 폴더> [--mode item|speaker] [--per-grade N] [--split val|train|all] [--seed 42] [--force]
   run     --data <정리 폴더> [--rpm 5] [--rpd 0] [--limit N] [--retry-errors]
-  report
+  report  [--from-csv 다른모델결과.csv --name 이름]
+  export  --data <정리 폴더>   다른 모델로 직접 채점할 지시문·문항 목록·빈 결과 양식
 자세한 설명: eval/README.md`);
   process.exit(cmd ? 1 : 0);
 }
