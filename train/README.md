@@ -44,3 +44,17 @@ $py = "..\.venv-train\Scripts\python.exe"; $data = "D:\Desktop\OPIC\정리"
 
 - 배치당 0.512초, 학습 중 GPU 메모리 최대 할당 3.3GiB
 - val 전체 3,097문항(에폭 2 모델): 평균 QWK 0.683, MAE 0.592
+
+## 목표 (val 기준)
+
+| | 문항 점수 평균 QWK | 근거 |
+|---|---|---|
+| 시험 실행 | 0.683 | 음성 1,000개 |
+| 1차 목표 | 0.70 이상 | 자동 채점에서 흔히 쓰는 기준 |
+| 2차 목표 | 0.81 이상 | 이 데이터의 전문가 두 명 사이 일치도 (val 0.810, 전체 0.809) |
+
+사람 일치도는 원본 라벨의 rater1, rater2로 계산합니다. 두 점수의 차이가 거의 모두 1점 이하입니다.
+
+```powershell
+& $py train/rater_agreement.py --labels <TL.zip> <VL.zip> --run pilot
+```
