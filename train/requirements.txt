@@ -1,0 +1,4 @@
+# torch는 CUDA 빌드를 먼저 설치: pip install torch==2.14.1 --index-url https://download.pytorch.org/whl/cu130
+transformers
+soundfile
+numpy
