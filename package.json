@@ -1,0 +1,19 @@
+{
+  "name": "opic-mock-test",
+  "version": "0.1.0",
+  "private": true,
+  "description": "OPIc 사설 모의고사 + Gemini 음성 자동 채점",
+  "type": "module",
+  "main": "server.js",
+  "scripts": {
+    "start": "node --env-file-if-exists=.env server.js",
+    "dev": "node --watch --env-file-if-exists=.env server.js",
+    "mock": "GEMINI_MOCK=1 node server.js",
+    "test": "node --test test/*.test.js",
+    "eval": "node --env-file-if-exists=.env eval/baseline.mjs"
+  },
+  "engines": { "node": ">=22" },
+  "dependencies": {
+    "express": "^4.21.2"
+  }
+}
