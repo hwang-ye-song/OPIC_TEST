@@ -2,7 +2,7 @@ import express from 'express';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { LEVELS, SURVEY, SURVEY_MIN_MULTI, SELF_ASSESSMENT, SAMPLE_QUESTION, buildExam } from './src/questions.js';
-import { gradeAnswer, summarizeExam } from './src/grader.js';
+import { apiKeys, gradeAnswer, summarizeExam } from './src/grader.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const app = express();
@@ -19,7 +19,7 @@ app.get('/api/config', (_req, res) => {
     sampleQuestion: SAMPLE_QUESTION,
     levels: LEVELS,
     mock: process.env.GEMINI_MOCK === '1',
-    hasKey: Boolean(process.env.GEMINI_API_KEY),
+    hasKey: apiKeys().length > 0,
   });
 });
 
@@ -62,6 +62,6 @@ app.post('/api/summary', async (req, res) => {
 
 const port = Number(process.env.PORT) || 3000;
 app.listen(port, () => {
-  const mode = process.env.GEMINI_MOCK === '1' ? '모의 채점 모드' : process.env.GEMINI_API_KEY ? 'Gemini 채점' : 'API 키 없음';
+  const mode = process.env.GEMINI_MOCK === '1' ? '모의 채점 모드' : apiKeys().length ? `Gemini 채점 (키 ${apiKeys().length}개)` : 'API 키 없음';
   console.log(`OPIc 모의고사: http://localhost:${port}  (${mode})`);
 });
