@@ -9,7 +9,7 @@ import json
 import numpy as np
 import torch
 
-from common import DIMS, OUT, read_csv, score_metrics, targets
+from common import DIMS, OUT, keep_awake, read_csv, score_metrics, targets
 from model import Scorer, eval_loader, predict
 
 
@@ -31,6 +31,7 @@ def main():
     ap.add_argument("--workers", type=int, default=4)
     a = ap.parse_args()
 
+    keep_awake()
     out = OUT / a.run
     ck = torch.load(out / "best.pt", map_location="cpu", weights_only=False)
     model = Scorer(config=ck["config"])

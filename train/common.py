@@ -1,5 +1,7 @@
 """데이터 읽기, 오디오 크롭, 지표 등 공통 함수."""
 import csv
+import ctypes
+import os
 from pathlib import Path
 
 import numpy as np
@@ -10,6 +12,13 @@ DIMS = ["Task_Completion", "Delivery", "Accuracy", "Appropriateness"]
 SPLIT_FIELDS = ["split", "speaker_id", "question_no", "grade", "in_gemini", "seconds"] + DIMS + ["wav_path"]
 ROOT = Path(__file__).resolve().parent
 OUT = ROOT / "out"
+
+
+def keep_awake():
+    """학습하는 동안만 Windows 자동 절전을 막는다. 프로세스가 끝나면 저절로 풀린다 (덮개를 닫으면 절전될 수 있음)."""
+    if os.name == "nt":
+        if not ctypes.windll.kernel32.SetThreadExecutionState(0x80000000 | 0x00000001):
+            print("[주의] 자동 절전을 막지 못했어요.", flush=True)
 
 
 def read_csv(path):
