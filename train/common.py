@@ -1,6 +1,7 @@
 """데이터 읽기, 오디오 크롭, 지표 등 공통 함수."""
 import csv
 import ctypes
+import json
 import os
 from pathlib import Path
 
@@ -80,3 +81,31 @@ def score_metrics(true, pred):
     }
     out["mean"] = {k: float(np.mean([out[d][k] for d in DIMS])) for k in ("qwk", "mae", "pearson")}
     return out
+
+
+# ---------------------------------------------------------------- 저장과 리포트
+def save_predictions(path, rows, pred):
+    with open(path, "w", encoding="utf-8-sig", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(["wav_path", "speaker_id", "in_gemini"] + DIMS + [f"{d}_pred" for d in DIMS])
+        for r, t, p in zip(rows, targets(rows), np.clip(pred, 1, 5)):
+            w.writerow([r["wav_path"], r["speaker_id"], r["in_gemini"], *t, *(f"{v:.3f}" for v in p)])
+
+
+def report(title, rows, pred, path):
+    """전체와 Gemini 기준선 문항의 지표를 .md 와 .json 으로 저장하고 글로 돌려준다."""
+    true, pred = targets(rows), np.clip(pred, 1, 5)
+    gemini = np.array([str(r["in_gemini"]) == "1" for r in rows])
+    result, lines = {}, [f"# {title}", ""]
+    for key, name, m in (("all", "전체", np.ones(len(rows), bool)), ("gemini_items", "Gemini 기준선과 같은 문항", gemini)):
+        if not m.any():
+            continue
+        result[key] = score_metrics(true[m], pred[m])
+        lines += [f"## {name} ({int(m.sum())}문항)", "", "| 항목 | QWK | MAE | Pearson |", "|---|---|---|---|"]
+        for k in DIMS + ["mean"]:
+            v = result[key][k]
+            lines.append(f"| {'평균' if k == 'mean' else k} | {v['qwk']:.3f} | {v['mae']:.3f} | {v['pearson']:.3f} |")
+        lines.append("")
+    Path(path).write_text("\n".join(lines), "utf-8")
+    Path(path).with_suffix(".json").write_text(json.dumps(result, ensure_ascii=False, indent=2), "utf-8")
+    return "\n".join(lines)
