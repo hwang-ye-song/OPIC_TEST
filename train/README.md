@@ -74,3 +74,15 @@ $py = "..\.venv-train\Scripts\python.exe"; $data = "D:\Desktop\OPIC\정리"
 - 화자 등급(1번 제외 문항 평균 점수로 환산): 정확히 맞힌 비율 val 211명 78.2%, test 238명 72.7%. 한 등급 이내 val 99.1%, test 100%. 전문가 점수로 같은 환산을 하면 val 96.2%, test 97.5%.
 - 사람이 받아쓴 글 대신 Whisper 글을 넣어도 합친 점수는 같았습니다 (0.772).
 - 실행 순서: `transcribe.py`(전체 약 5시간 40분) → `text_train.py --asr` → `evaluate.py --set val/test` → `fuse.py`.
+
+## 앱에서 쓰기
+
+```bash
+python train/fuse.py --runs full wavlm text_asr text_asr_large --run fuse_asr --save
+python train/fuse.py --runs full wavlm text_asr text_asr_large --run fuse_asr_speaker --speaker --save
+python train/serve.py
+```
+
+`--save`가 합치기 가중치와 등급 경계를 `fuser.json`에 저장하고, `serve.py`가 모델 4개와 Whisper를 올려 앱의 요청을 받습니다.
+학습 때 저장한 test 예측과 비교하면 서버 점수의 차이는 13문항에서 최대 0.02였습니다.
+30초보다 짧은 녹음은 학습 때처럼 30초까지 0으로 채워 넣습니다. 채우지 않으면 group norm 통계가 달라져 점수가 1점 넘게 바뀝니다.

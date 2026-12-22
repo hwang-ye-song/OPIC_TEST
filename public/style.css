@@ -141,3 +141,12 @@ details.qres .body { padding: 0 16px 16px; }
 .grid2 ul { padding-left: 18px; margin: 4px 0 10px; }
 details.qres audio { height: 34px; vertical-align: middle; }
 @media (max-width: 680px) { .grid2 { grid-template-columns: 1fr; } }
+
+/* 학습 모델 채점 */
+.local-card { border-left: 4px solid #7c3aed; }
+.local-card h3 .small { display: inline; margin-left: 6px; font-weight: normal; }
+.local-grade { font-size: 1.1rem; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.local-grade b { font-size: 1.6rem; color: #7c3aed; }
+.local-grade .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--border); display: inline-block; }
+.local-grade .dot.on { background: #7c3aed; }
+.bar.local > div { background: #7c3aed; }
