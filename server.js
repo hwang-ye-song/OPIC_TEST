@@ -1,8 +1,8 @@
 import express from 'express';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { LEVELS, SURVEY, SURVEY_MIN_MULTI, SELF_ASSESSMENT, SAMPLE_QUESTION, buildExam } from './src/questions.js';
-import { apiKeys, gradeAnswer, summarizeExam } from './src/grader.js';
+import { LEVELS, SURVEY, SURVEY_MIN_MULTI, SELF_ASSESSMENT, SAMPLE_QUESTION, bankInfo, buildExam } from './src/questions.js';
+import { apiKeys, coachExam, gradeAnswer, summarizeExam } from './src/grader.js';
 import { LOCAL_DIMS, localAvailable, localScorerUrl, scoreLocal, summarizeLocal } from './src/localScorer.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -63,6 +63,18 @@ app.post('/api/summary', async (req, res) => {
   }
 });
 
+// 말버릇과 외울 표현. 채점과 따로 부르고, 실패해도 등급에는 영향이 없다.
+app.post('/api/coach', async (req, res) => {
+  const { items, level, targetLevel } = req.body || {};
+  if (!Array.isArray(items)) return res.status(400).json({ error: 'items가 필요합니다.' });
+  try {
+    res.json({ coach: await coachExam({ items, level, targetLevel }) });
+  } catch (e) {
+    console.error('[coach]', e.message);
+    res.status(e.status || 500).json({ error: e.message });
+  }
+});
+
 // 로컬 학습 모델 채점 (train/serve.py). Gemini 채점과 별개로, 같은 답변을 한 번 더 채점한다.
 app.post('/api/local/score', async (req, res) => {
   const { question, wavBase64 } = req.body || {};
@@ -90,5 +102,6 @@ const port = Number(process.env.PORT) || 3000;
 app.listen(port, async () => {
   const mode = process.env.GEMINI_MOCK === '1' ? '모의 채점 모드' : apiKeys().length ? `Gemini 채점 (키 ${apiKeys().length}개)` : 'API 키 없음';
   const local = localScorerUrl() ? ((await localAvailable()) ? `학습 모델 채점 켜짐 (${localScorerUrl()})` : '학습 모델 채점 서버 꺼짐') : '학습 모델 채점 끔';
+  if (bankInfo.extra) console.log(`개인용 추가 문항 ${bankInfo.extra}개를 불러왔어요 (local/extra-bank.json)`);
   console.log(`OPIc 모의고사: http://localhost:${port}  (${mode}, ${local})`);
 });
