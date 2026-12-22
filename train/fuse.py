@@ -24,6 +24,17 @@ def load(runs, name):
     return base, np.concatenate(cols, 1), targets(base)
 
 
+def with_speaker(rows, x):
+    """문항마다 같은 화자의 나머지 문항 예측 평균을 열로 덧붙인다. 다른 문항이 없으면 자기 값을 쓴다."""
+    spk = np.array([r["speaker_id"] for r in rows])
+    other = x.copy()
+    for s in np.unique(spk):
+        m = spk == s
+        if m.sum() > 1:
+            other[m] = (x[m].sum(0) - x[m]) / (m.sum() - 1)
+    return np.concatenate([x, other], 1)
+
+
 def ridge(x, y, alpha):
     mx, my, sx = x.mean(0), y.mean(0), x.std(0)
     z = (x - mx) / sx
@@ -66,16 +77,21 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--runs", nargs="+", required=True)
     ap.add_argument("--run", required=True)
+    ap.add_argument("--speaker", action="store_true", help="같은 화자의 다른 문항 예측 평균도 넣는다 (시험 한 번의 답변 전체를 보는 실제 앱과 같은 조건)")
     a = ap.parse_args()
     out = OUT / a.run
     out.mkdir(parents=True, exist_ok=True)
     rv, xv, yv = load(a.runs, "val")
     rt, xt, yt = load(a.runs, "test")
+    if a.speaker:
+        xv, xt = with_speaker(rv, xv), with_speaker(rt, xt)
     f = folds(rv)
     print(f"{'모델':28} {'val':>18} {'test':>18}   (평균 QWK / MAE, 보정 뒤 val 은 교차 검증)")
     combos = [[i] for i in range(len(a.runs))] + ([list(range(len(a.runs)))] if len(a.runs) > 1 else [])
     for c in combos:
         cols = [4 * i + j for i in c for j in range(4)]
+        if a.speaker:
+            cols += [4 * len(a.runs) + k for k in cols]
         name = "+".join(a.runs[i] for i in c)
         if len(c) == 1:
             v, t = (score_metrics(y, x[:, cols])["mean"] for x, y in ((xv, yv), (xt, yt)))
