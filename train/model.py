@@ -1,11 +1,12 @@
-"""wav2vec2 + 4개 점수 회귀 헤드, 데이터셋, 추론."""
+"""wav2vec2·WavLM + 4개 점수 회귀 헤드, 데이터셋, 추론."""
 import os
+import time
 
 import numpy as np
 import torch
 from torch import nn
 from torch.utils.data import DataLoader, Dataset
-from transformers import Wav2Vec2Config, Wav2Vec2Model
+from transformers import AutoConfig, AutoModel
 
 from common import DIMS, SR, crop_starts, load_crop, targets
 
@@ -14,9 +15,10 @@ class Scorer(nn.Module):
     def __init__(self, base="facebook/wav2vec2-base", mean=None, std=None, config=None, grad_ckpt=False):
         super().__init__()
         if config is None:
-            self.encoder = Wav2Vec2Model.from_pretrained(base, layerdrop=0.0)
+            self.encoder = AutoModel.from_pretrained(base, layerdrop=0.0)
         else:  # 체크포인트에서 복원할 때는 사전학습 가중치를 다시 받지 않는다
-            self.encoder = Wav2Vec2Model(Wav2Vec2Config.from_dict(config))
+            config = dict(config)
+            self.encoder = AutoModel.from_config(AutoConfig.for_model(config.pop("model_type"), **config))
         self.encoder.freeze_feature_encoder()
         if grad_ckpt:
             self.encoder.gradient_checkpointing_enable()
@@ -27,7 +29,7 @@ class Scorer(nn.Module):
 
     def forward(self, x, lengths):
         """표준화된 점수를 돌려준다. 실제 점수는 unscale() 로 바꾼다."""
-        # wav2vec2-base 는 group norm 모델이라 attention_mask 없이 0으로 채운 입력을 쓰고, 평균만 실제 구간에서 낸다.
+        # wav2vec2-base 와 wavlm-base-plus 는 group norm 모델이라 attention_mask 없이 0으로 채운 입력을 쓰고, 평균만 실제 구간에서 낸다.
         h = self.encoder(x).last_hidden_state
         frames = self.encoder._get_feat_extract_output_lengths(lengths).clamp(1, h.shape[1])
         mask = (torch.arange(h.shape[1], device=h.device)[None] < frames[:, None]).unsqueeze(-1)
@@ -106,7 +108,10 @@ def predict(model, loader, n, amp_dtype):
     """음성마다 크롭 예측을 평균 낸 점수 (n, 4)."""
     model.eval()
     total, count = np.zeros((n, len(DIMS))), np.zeros(n)
-    for x, lengths, _, idx in loader:
+    t0 = time.perf_counter()
+    for b, (x, lengths, _, idx) in enumerate(loader, 1):
+        if b % 200 == 0:
+            print(f"  평가 {b}/{len(loader)} 배치, {time.perf_counter() - t0:.0f}초", flush=True)
         with torch.autocast("cuda", dtype=amp_dtype):
             z = model(x.cuda(non_blocking=True), lengths.cuda(non_blocking=True))
         np.add.at(total, idx.numpy(), model.unscale(z).cpu().numpy())

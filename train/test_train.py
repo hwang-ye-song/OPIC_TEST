@@ -6,7 +6,7 @@ import unittest
 import numpy as np
 import soundfile as sf
 import torch
-from transformers import Wav2Vec2Config
+from transformers import Wav2Vec2Config, WavLMConfig
 
 from common import DIMS, SR, crop_starts, qwk, score_metrics, to_half
 from make_split import assign, check
@@ -80,16 +80,18 @@ class Data(unittest.TestCase):
 
 class Model(unittest.TestCase):
     def test_forward_and_padding_mask(self):
-        cfg = Wav2Vec2Config(hidden_size=32, num_hidden_layers=1, num_attention_heads=2, intermediate_size=32,
-                             conv_dim=[16] * 7, num_conv_pos_embeddings=16, num_conv_pos_embedding_groups=2)
-        m = Scorer(config=cfg.to_dict(), mean=[3, 3, 3, 3], std=[1, 1, 1, 1]).eval()
-        batch = [(torch.randn(SR), np.ones(4, np.float32), 0), (torch.randn(SR // 4), np.ones(4, np.float32), 1)]
-        x, n, y, idx = collate(batch)
-        z = m(x, n)
-        self.assertEqual(z.shape, (2, 4))
-        self.assertTrue(torch.isfinite(z).all())
-        z.sum().backward()
-        self.assertTrue(all(p.grad is None for p in m.encoder.feature_extractor.parameters()))
+        for cls in (Wav2Vec2Config, WavLMConfig):
+            with self.subTest(cls.__name__):
+                cfg = cls(hidden_size=32, num_hidden_layers=1, num_attention_heads=2, intermediate_size=32,
+                                     conv_dim=[16] * 7, num_conv_pos_embeddings=16, num_conv_pos_embedding_groups=2)
+                m = Scorer(config=cfg.to_dict(), mean=[3, 3, 3, 3], std=[1, 1, 1, 1]).eval()
+                batch = [(torch.randn(SR), np.ones(4, np.float32), 0), (torch.randn(SR // 4), np.ones(4, np.float32), 1)]
+                x, n, y, idx = collate(batch)
+                z = m(x, n)
+                self.assertEqual(z.shape, (2, 4))
+                self.assertTrue(torch.isfinite(z).all())
+                z.sum().backward()
+                self.assertTrue(all(p.grad is None for p in m.encoder.feature_extractor.parameters()))
 
 
 if __name__ == "__main__":

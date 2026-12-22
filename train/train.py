@@ -5,7 +5,6 @@
 이어하기 : 같은 명령에 --resume
 """
 import argparse
-import ctypes
 import json
 import math
 import os
@@ -16,7 +15,7 @@ import numpy as np
 import torch
 from torch.utils.data import DataLoader
 
-from common import DIMS, OUT, read_csv, score_metrics, targets
+from common import DIMS, OUT, keep_awake, read_csv, score_metrics, targets
 from model import Clips, EpochBatches, Scorer, collate, eval_loader, predict
 
 
@@ -29,13 +28,6 @@ def save(path, obj):
     tmp = f"{path}.tmp"
     torch.save(obj, tmp)
     os.replace(tmp, path)
-
-
-def keep_awake():
-    """학습하는 동안만 Windows 자동 절전을 막는다. 프로세스가 끝나면 저절로 풀린다 (덮개를 닫으면 절전될 수 있음)."""
-    if os.name == "nt":
-        if not ctypes.windll.kernel32.SetThreadExecutionState(0x80000000 | 0x00000001):
-            print("[주의] 자동 절전을 막지 못했어요.", flush=True)
 
 
 def main():
@@ -72,6 +64,8 @@ def main():
     keep_awake()
     random.seed(a.seed), np.random.seed(a.seed), torch.manual_seed(a.seed)
     torch.backends.cudnn.benchmark = True
+    # Windows 는 GPU 메모리가 넘치면 오류 없이 RAM 을 써서 수십 배 느려진다. 그 전에 오류로 멈추게 한다
+    torch.cuda.set_per_process_memory_fraction(0.93)
 
     rows = read_csv(a.split)
     tr = pick([r for r in rows if r["split"] == "train"], a.limit_train, a.seed)
