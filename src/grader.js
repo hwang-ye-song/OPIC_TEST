@@ -1,6 +1,6 @@
 // Gemini API로 녹음 답변을 직접(오디오 그대로) 채점한다.
 import { LEVELS } from './questions.js';
-import { QUESTION_SYSTEM, questionUserPrompt, SUMMARY_SYSTEM, summaryUserPrompt } from './prompts.js';
+import { QUESTION_SYSTEM, questionUserPrompt, SUMMARY_SYSTEM, summaryUserPrompt, COACH_SYSTEM, coachUserPrompt } from './prompts.js';
 
 const API_BASE = 'https://generativelanguage.googleapis.com/v1beta/models';
 
@@ -61,6 +61,11 @@ export const SUMMARY_SCHEMA = ordered({
   key_weaknesses: STR_LIST,
   next_level_gap: STR,
   study_plan: STR_LIST,
+});
+
+export const COACH_SCHEMA = ordered({
+  overused: { type: 'ARRAY', items: ordered({ phrase: STR, alternatives: STR_LIST, tip: STR }) },
+  key_expressions: { type: 'ARRAY', items: ordered({ en: STR, ko: STR, use: STR }) },
 });
 
 // 브라우저 MediaRecorder의 mime을 Gemini가 받는 형식으로 맞춘다.
@@ -210,6 +215,54 @@ export function buildSummaryLines(items) {
     .join('\n\n');
 }
 
+// ----- 표현 코칭: 말버릇과 외울 표현 -----
+const plain = (s) => String(s ?? '').toLowerCase().replace(/[’‘]/g, "'").replace(/[^\p{L}\p{N}']+/gu, ' ').trim();
+
+/** 받아쓰기들에서 표현이 나온 횟수 (대소문자·문장부호 무시, 단어 단위) */
+export function countPhrase(transcripts, phrase) {
+  const p = plain(phrase);
+  if (!p) return 0;
+  return transcripts.reduce((n, t) => {
+    const hay = ` ${plain(t)} `;
+    let from = 0;
+    let hit;
+    while ((hit = hay.indexOf(` ${p} `, from)) >= 0) {
+      n += 1;
+      from = hit + p.length + 1;
+    }
+    return n;
+  }, 0);
+}
+
+export const OVERUSED_MIN = 3;
+
+/** 모델이 고른 말버릇을 실제 받아쓰기에서 세어 확인한다. 3번 미만이면 버린다. */
+export function finishCoach(raw, transcripts) {
+  const overused = (raw?.overused ?? [])
+    .map((o) => ({ ...o, count: countPhrase(transcripts, o?.phrase) }))
+    .filter((o) => o.count >= OVERUSED_MIN)
+    .sort((a, b) => b.count - a.count)
+    .slice(0, 5);
+  const key_expressions = (raw?.key_expressions ?? []).filter((k) => k?.en).slice(0, 10);
+  return { overused, key_expressions };
+}
+
+export async function coachExam({ items, level, targetLevel }) {
+  const spoken = items.filter((i) => i?.result?.transcript);
+  const transcripts = spoken.map((i) => i.result.transcript);
+  if (process.env.GEMINI_MOCK === '1') return finishCoach(mockCoach(), transcripts);
+  if (!spoken.length) return { overused: [], key_expressions: [] };
+  const lines = spoken
+    .map(({ question: q, result: r }) => `### Q${q.id} [${q.type}] ${q.topic}\n질문: ${q.text}\n답변: ${r.transcript}`)
+    .join('\n\n');
+  const raw = await callGemini({
+    system: COACH_SYSTEM,
+    parts: [{ text: coachUserPrompt({ lines, level, targetLevel }) }],
+    schema: COACH_SCHEMA,
+  });
+  return finishCoach(raw, transcripts);
+}
+
 // ----- 화면 테스트용 가짜 채점 -----
 function mockGrade(question, durationSec) {
   const lv = durationSec > 60 ? 'IH' : durationSec > 30 ? 'IM2' : 'IL';
@@ -240,5 +293,16 @@ function mockSummary(level) {
     key_strengths: ['끝까지 답변을 이어갔습니다.'],
     key_weaknesses: ['답변 길이가 일정하지 않습니다.'],
     study_plan: ['매일 한 주제씩 2분 동안 녹음하고 다시 들어 보기'],
+  };
+}
+
+function mockCoach() {
+  return {
+    overused: [{ phrase: 'usually', alternatives: ['most of the time', 'normally'], tip: '모의 결과입니다.' }],
+    key_expressions: Array.from({ length: 10 }, (_, i) => ({
+      en: `This is sample expression number ${i + 1}.`,
+      ko: `예시 표현 ${i + 1}번입니다.`,
+      use: '모의 결과입니다.',
+    })),
   };
 }
