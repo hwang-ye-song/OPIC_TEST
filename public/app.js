@@ -109,6 +109,40 @@ async function startRecorder() {
       }),
   };
 }
+// 학습 모델 채점 서버는 16kHz 모노 WAV를 받는다. 브라우저에서 바꿔 보내 서버에 ffmpeg가 없어도 되게 한다.
+async function toWav16kBase64(blob) {
+  const ctx = new AudioContext();
+  let decoded;
+  try {
+    decoded = await ctx.decodeAudioData(await blob.arrayBuffer());
+  } finally {
+    ctx.close();
+  }
+  const rate = 16000;
+  const off = new OfflineAudioContext(1, Math.max(1, Math.ceil(decoded.duration * rate)), rate);
+  const src = off.createBufferSource();
+  src.buffer = decoded;
+  src.connect(off.destination);
+  src.start();
+  const pcm = (await off.startRendering()).getChannelData(0);
+  const buf = new DataView(new ArrayBuffer(44 + pcm.length * 2));
+  const str = (o, t) => [...t].forEach((c, i) => buf.setUint8(o + i, c.charCodeAt(0)));
+  str(0, 'RIFF');
+  buf.setUint32(4, 36 + pcm.length * 2, true);
+  str(8, 'WAVEfmt ');
+  buf.setUint32(16, 16, true);
+  buf.setUint16(20, 1, true);
+  buf.setUint16(22, 1, true);
+  buf.setUint32(24, rate, true);
+  buf.setUint32(28, rate * 2, true);
+  buf.setUint16(32, 2, true);
+  buf.setUint16(34, 16, true);
+  str(36, 'data');
+  buf.setUint32(40, pcm.length * 2, true);
+  for (let i = 0; i < pcm.length; i++) buf.setInt16(44 + i * 2, Math.max(-1, Math.min(1, pcm[i])) * 0x7fff, true);
+  return blobToBase64(new Blob([buf], { type: 'audio/wav' }));
+}
+
 function blobToBase64(blob) {
   return new Promise((resolve, reject) => {
     const r = new FileReader();
@@ -135,7 +169,7 @@ function renderHistory() {
   $('#historyCard').hidden = !list.length;
   $('#historyList').innerHTML = list
     .slice(0, 10)
-    .map((h) => `<li><b>${esc(h.level)}</b><span>${new Date(h.at).toLocaleString('ko-KR')}</span><span class="muted">목표 ${esc(h.target)} · 자가평가 ${esc(h.selfLevel)}단계</span></li>`)
+    .map((h) => `<li><b>${esc(h.level)}</b><span>${new Date(h.at).toLocaleString('ko-KR')}</span><span class="muted">목표 ${esc(h.target)} · 자가평가 ${esc(h.selfLevel)}단계${h.local ? ` · 학습 모델 ${esc(h.local)}` : ''}</span></li>`)
     .join('');
 }
 
@@ -437,8 +471,11 @@ function runQuestion(q, { sample = false }) {
 
 // ---------------- 채점 ----------------
 function submitAnswer(question, rec) {
-  const entry = { question, blob: rec.blob, url: URL.createObjectURL(rec.blob), mime: rec.mime, duration: rec.duration, result: null, error: null };
-  entry.promise = gradeEntry(entry);
+  const entry = {
+    question, blob: rec.blob, url: URL.createObjectURL(rec.blob), mime: rec.mime, duration: rec.duration,
+    result: null, error: null, local: null, localError: null,
+  };
+  entry.promise = Promise.all([gradeEntry(entry), localEntry(entry)]);
   state.answers.push(entry);
 }
 
@@ -459,12 +496,37 @@ async function gradeEntry(entry) {
   }
 }
 
+// 학습 모델 채점: Gemini와 따로 돌고, 실패해도 Gemini 결과에는 영향이 없다.
+async function localEntry(entry) {
+  if (!state.config.local) return;
+  entry.localError = null;
+  try {
+    const { local } = await api('/api/local/score', { question: entry.question, wavBase64: await toWav16kBase64(entry.blob) });
+    entry.local = local;
+  } catch (e) {
+    entry.localError = e.message;
+  }
+}
+
+async function summarizeLocalExam() {
+  const scored = state.answers.filter((a) => a.local);
+  if (!scored.length) return null;
+  try {
+    const { summary } = await api('/api/local/summary', { items: scored.map((a) => ({ id: a.question.id, raw: a.local.raw })) });
+    // 시험 전체를 보고 다시 합친 점수를 문항에 붙인다
+    summary.items.forEach((it, k) => (scored[k].localFinal = it.scores));
+    return summary;
+  } catch (e) {
+    return { error: e.message };
+  }
+}
+
 async function finishExam() {
   clearInterval(state.timerId);
   show('grading');
   const all = state.answers;
   const update = () => {
-    const done = all.filter((a) => a.result || a.error).length;
+    const done = all.filter((a) => (a.result || a.error) && (!state.config.local || a.local || a.localError)).length;
     $('#gradingStatus').textContent = `${done} / ${all.length} 문항 채점 완료`;
     $('#gradingBar').style.width = `${all.length ? (done / all.length) * 100 : 100}%`;
   };
@@ -476,6 +538,7 @@ async function finishExam() {
   $('#gradingStatus').textContent = '종합 평가를 만드는 중…';
 
   let summary = null;
+  const localSummary = summarizeLocalExam();
   const graded = all.filter((a) => a.result);
   if (graded.length) {
     try {
@@ -498,9 +561,11 @@ async function finishExam() {
     };
   }
 
+  state.localSummary = await localSummary;
   if (summary.overall_level && summary.overall_level !== '-') {
     const hist = JSON.parse(localStorage.getItem(HISTORY_KEY) || '[]');
-    hist.unshift({ at: Date.now(), level: summary.overall_level, target: state.targetLevel, selfLevel: state.selfLevel });
+    const lg = state.localSummary?.grade;
+    hist.unshift({ at: Date.now(), level: summary.overall_level, target: state.targetLevel, selfLevel: state.selfLevel, local: lg ? `${lg.label}(${state.localSummary.opic})` : undefined });
     localStorage.setItem(HISTORY_KEY, JSON.stringify(hist.slice(0, 30)));
   }
   renderResult(summary);
@@ -530,6 +595,7 @@ function renderResult(summary) {
   $('#strengths').innerHTML = li(summary.key_strengths);
   $('#weaknesses').innerHTML = li(summary.key_weaknesses);
   $('#plan').innerHTML = li(summary.study_plan);
+  renderLocalSummary();
 
   state.summary = summary;
   $('#questionResults').innerHTML = state.answers.map((a, i) => questionCard(a, i)).join('');
@@ -538,11 +604,51 @@ function renderResult(summary) {
       (b.onclick = async () => {
         b.disabled = true;
         b.textContent = '채점 중…';
-        await gradeEntry(state.answers[Number(b.dataset.regrade)]);
+        const a = state.answers[Number(b.dataset.regrade)];
+        await Promise.all([a.error || !a.result ? gradeEntry(a) : null, a.localError ? localEntry(a) : null]);
+        if (a.local && !a.localFinal) state.localSummary = await summarizeLocalExam();
         renderResult(state.summary);
       }),
   );
   show('result');
+}
+
+// 학습 모델(AI Hub 데이터로 학습) 결과. 점수 체계가 Gemini 채점과 달라 따로 보여 준다.
+function renderLocalSummary() {
+  const el = $('#localSummary');
+  const ls = state.localSummary;
+  el.hidden = !state.config.local;
+  if (!state.config.local) return;
+  if (!ls) {
+    el.innerHTML = '<h3>학습 모델 채점</h3><p class="muted small">채점된 문항이 없습니다.</p>';
+    return;
+  }
+  if (ls.error) {
+    el.innerHTML = `<h3>학습 모델 채점</h3><p class="error">${esc(ls.error)}</p>`;
+    return;
+  }
+  const g = ls.grade;
+  const dots = Array.from({ length: g.of }, (_, k) => `<span class="dot${k <= g.index ? ' on' : ''}"></span>`).join('');
+  el.innerHTML = `
+    <h3>학습 모델 채점 <span class="muted small">AI Hub 전문가 채점 데이터로 학습한 모델</span></h3>
+    <div class="local-grade"><b>${esc(g.label)}</b> <span class="muted">(${g.index + 1}/${g.of}단계, OPIc으로는 대략 ${esc(ls.opic ?? '-')})</span> ${dots}</div>
+    <p class="small">문항 평균 점수 <b>${ls.mean}</b>/5 (자기소개 제외 ${ls.counted}문항). 문항별 점수는 아래 각 문항에 있습니다.</p>
+    <p class="muted small">Gemini 등급과 따로 매긴 결과입니다. 데이터셋 등급 5단계(IG·TL·TM·TH·NA)를 OPIc 등급에 대략 맞춘 것이라 공식 대응이 아닙니다.</p>`;
+}
+
+function localBlock(a) {
+  if (!state.config.local) return '';
+  if (a.localError) return `<p class="error small">학습 모델 채점 실패: ${esc(a.localError)}</p>`;
+  if (!a.local) return '';
+  const s = a.localFinal || a.local.scores;
+  const bars = Object.entries(state.config.localDims)
+    .map(([k, label]) => {
+      const v = Number(s[k] ?? 0);
+      return `<div><div class="small">${label} <b>${v.toFixed(1)}</b>/5</div><div class="bar local"><div style="width:${v * 20}%"></div></div></div>`;
+    })
+    .join('');
+  return `<b class="small">학습 모델 점수${a.localFinal ? ' (시험 전체를 참고해 보정)' : ''}</b><div class="scores">${bars}</div>
+    <details class="small"><summary>학습 모델이 들은 내용 (Whisper 받아쓰기)</summary><div class="transcript">${esc(a.local.transcript)}</div></details>`;
 }
 
 function questionCard(a, i) {
@@ -550,8 +656,11 @@ function questionCard(a, i) {
   const r = a.result;
   const head = `<summary><b>Q${q.id}</b><span>${esc(q.type)} · ${esc(q.topic)}</span><span class="lv">${r ? esc(r.estimated_level) : a.error ? '오류' : '…'}</span></summary>`;
   let body = `<p class="muted small">${esc(q.text)}</p><audio controls src="${a.url}"></audio> <span class="muted small">${fmt(a.duration)}${q.id === 1 ? ' · 최종 등급 계산 제외' : ''}</span>`;
+  if (a.error || a.localError) {
+    body += `${a.error ? `<p class="error">${esc(a.error)}</p>` : ''}<button data-regrade="${i}">다시 채점</button>`;
+  }
   if (a.error) {
-    body += `<p class="error">${esc(a.error)}</p><button data-regrade="${i}">다시 채점</button>`;
+    body += localBlock(a);
   } else if (r) {
     const scores = Object.entries(SCORE_LABELS)
       .map(([k, label]) => {
@@ -570,7 +679,8 @@ function questionCard(a, i) {
       <div class="grid2"><div><b class="small">잘한 점</b><ul>${(r.strengths || []).map((s) => `<li>${esc(s)}</li>`).join('')}</ul></div>
       <div><b class="small">고칠 점</b><ul>${(r.improvements || []).map((s) => `<li>${esc(s)}</li>`).join('')}</ul></div></div>
       ${ex ? `<b class="small">더 자연스러운 표현</b><ul>${ex}</ul>` : ''}
-      <b class="small">받아쓰기</b><div class="transcript">${esc(r.transcript)}</div>`;
+      <b class="small">받아쓰기</b><div class="transcript">${esc(r.transcript)}</div>
+      ${localBlock(a)}`;
   }
   return `<details class="qres"${i === 0 ? ' open' : ''}>${head}<div class="body">${body}</div></details>`;
 }

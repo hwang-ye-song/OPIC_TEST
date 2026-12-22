@@ -3,6 +3,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { LEVELS, SURVEY, SURVEY_MIN_MULTI, SELF_ASSESSMENT, SAMPLE_QUESTION, buildExam } from './src/questions.js';
 import { apiKeys, gradeAnswer, summarizeExam } from './src/grader.js';
+import { LOCAL_DIMS, localAvailable, localScorerUrl, scoreLocal, summarizeLocal } from './src/localScorer.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const app = express();
@@ -11,7 +12,7 @@ const app = express();
 app.use(express.json({ limit: '18mb' }));
 app.use(express.static(path.join(__dirname, 'public')));
 
-app.get('/api/config', (_req, res) => {
+app.get('/api/config', async (_req, res) => {
   res.json({
     survey: SURVEY,
     surveyMinMulti: SURVEY_MIN_MULTI,
@@ -20,6 +21,8 @@ app.get('/api/config', (_req, res) => {
     levels: LEVELS,
     mock: process.env.GEMINI_MOCK === '1',
     hasKey: apiKeys().length > 0,
+    local: await localAvailable(),
+    localDims: LOCAL_DIMS,
   });
 });
 
@@ -60,8 +63,32 @@ app.post('/api/summary', async (req, res) => {
   }
 });
 
+// 로컬 학습 모델 채점 (train/serve.py). Gemini 채점과 별개로, 같은 답변을 한 번 더 채점한다.
+app.post('/api/local/score', async (req, res) => {
+  const { question, wavBase64 } = req.body || {};
+  if (!question?.text || !wavBase64) return res.status(400).json({ error: 'question과 wavBase64가 필요합니다.' });
+  try {
+    res.json({ local: await scoreLocal({ question, wavBase64 }) });
+  } catch (e) {
+    console.error('[local/score]', e.message);
+    res.status(e.status || 500).json({ error: e.message });
+  }
+});
+
+app.post('/api/local/summary', async (req, res) => {
+  const { items } = req.body || {};
+  if (!Array.isArray(items) || !items.length) return res.status(400).json({ error: 'items가 필요합니다.' });
+  try {
+    res.json({ summary: await summarizeLocal(items) });
+  } catch (e) {
+    console.error('[local/summary]', e.message);
+    res.status(e.status || 500).json({ error: e.message });
+  }
+});
+
 const port = Number(process.env.PORT) || 3000;
-app.listen(port, () => {
+app.listen(port, async () => {
   const mode = process.env.GEMINI_MOCK === '1' ? '모의 채점 모드' : apiKeys().length ? `Gemini 채점 (키 ${apiKeys().length}개)` : 'API 키 없음';
-  console.log(`OPIc 모의고사: http://localhost:${port}  (${mode})`);
+  const local = localScorerUrl() ? ((await localAvailable()) ? `학습 모델 채점 켜짐 (${localScorerUrl()})` : '학습 모델 채점 서버 꺼짐') : '학습 모델 채점 끔';
+  console.log(`OPIc 모의고사: http://localhost:${port}  (${mode}, ${local})`);
 });
