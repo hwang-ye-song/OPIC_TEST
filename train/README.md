@@ -66,10 +66,11 @@ $py = "..\.venv-train\Scripts\python.exe"; $data = "D:\Desktop\OPIC\정리"
 | wav2vec2-base (3에폭) | 0.738 | 0.725 |
 | WavLM-base-plus (2에폭, `--grad-ckpt`) | 0.758 | 0.741 |
 | 텍스트: roberta-base, 질문 + Whisper 받아쓰기 (`text_train.py --asr`) | 0.757 | 0.726 |
-| 넷을 합침 + 같은 화자의 다른 문항 (`fuse.py --speaker`) | 0.789 | **0.775** |
+| 텍스트: roberta-large, 같은 입력 | 0.756 | 0.716 |
+| 위 네 모델을 합침 + 같은 화자의 다른 문항 (`fuse.py --speaker`) | 0.789 | **0.775** |
 | 참고: 전문가 두 명끼리 | 0.810 | 0.789 |
 
 - 합친 모델과 전문가 한 명의 일치도는 test 0.73으로, 전문가끼리(0.79)보다 아직 낮습니다.
-- 화자 등급(1번 제외 문항 평균 점수로 환산)은 val 211명 중 78% 정확, 99% 한 등급 이내.
+- 화자 등급(1번 제외 문항 평균 점수로 환산): 정확히 맞힌 비율 val 211명 78.2%, test 238명 72.7%. 한 등급 이내 val 99.1%, test 100%. 전문가 점수로 같은 환산을 하면 val 96.2%, test 97.5%.
 - 사람이 받아쓴 글 대신 Whisper 글을 넣어도 합친 점수는 같았습니다 (0.772).
 - 실행 순서: `transcribe.py`(전체 약 5시간 40분) → `text_train.py --asr` → `evaluate.py --set val/test` → `fuse.py`.
