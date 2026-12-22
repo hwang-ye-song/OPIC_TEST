@@ -1,21 +1,22 @@
 // 문제 은행: 서베이 주제, 돌발 주제, 롤플레이, 어드밴스.
-// 실제 시험이나 다른 모의고사의 문항을 옮기지 않고, 공개된 시험 구성만 따라 새로 쓴 문항입니다.
+// 공개된 시험 구성(묘사 → 루틴 → 경험, 롤플레이, 비교/이슈)을 따라 직접 쓴 문항입니다.
+// 롤플레이를 여는 문장처럼 OPIc에서 정해진 듯 쓰이는 안내 문구는 다른 모의고사와 겹칠 수 있습니다.
 
 // 서베이에서 고를 수 있는 주제. 각 주제마다 3문항 콤보(묘사 → 루틴/습관 → 과거 경험).
 export const SURVEY_TOPICS = {
   movies: {
     label: '영화 보기',
     questions: [
-      'You indicated in the survey that you like to watch movies. What kinds of movies do you like to watch? Who is your favorite actor or actress, and why do you like that person?',
-      'Tell me about what you usually do when you go to the movies. Where do you go, who do you go with, and what do you do before and after the movie?',
-      'Tell me about a memorable movie you saw recently or a long time ago. What was the movie about, who did you see it with, and why was it so memorable?',
+      'You indicated in the survey that movies are one of your hobbies. Which genres do you never get tired of, and which actor or director would you call your favorite? Give me your reasons.',
+      'Imagine that you are seeing a film this Friday evening. Based on your usual habits, how would the evening go, from choosing the film to getting back home?',
+      'Which film has stayed in your mind longer than any other? Describe the first time you watched it, the scene you remember best, and the effect it had on you.',
     ],
   },
   music: {
     label: '음악 감상',
     questions: [
-      'You indicated that you enjoy listening to music. What kind of music do you like? Who are your favorite singers or composers?',
-      'When and where do you usually listen to music? What devices do you use? Describe your typical routine of listening to music.',
+      'You indicated that music is part of your life. Describe the sound and the artists you are into these days, and explain what draws you to them.',
+      'At what moments of the day do you put on music? Explain how you choose the songs and what you listen with, such as headphones or a speaker.',
       'Think about how your taste in music has changed over the years. What kind of music did you like when you were younger, and how is it different from now?',
     ],
   },
@@ -23,24 +24,24 @@ export const SURVEY_TOPICS = {
     label: '공원 가기',
     questions: [
       'You said that you go to the park. Describe your favorite park. Where is it, what does it look like, and what can people do there?',
-      'What do you usually do when you go to the park? Who do you go with and how often do you go? Tell me about a typical visit.',
-      'Tell me about a special or unexpected experience you had at a park. When was it, what happened, and why do you still remember it?',
+      'Take me along on one of your ordinary park visits. How do you get there, how do you spend the time, and when do you decide to leave?',
+      'Something surprising can happen even in a quiet park. Tell me about a time that happened to you, starting with what you were doing just before it.',
     ],
   },
   jogging: {
     label: '조깅 / 걷기',
     questions: [
-      'You indicated that you go jogging or walking. Where do you usually go jogging or walking? Describe the place in detail.',
-      'Tell me about your jogging or walking routine. When do you go, how long do you exercise, and what do you do before and after?',
+      'You indicated that you jog or walk for exercise. Describe your favorite route. What do you pass on the way, and why does it suit you?',
+      'How do you fit jogging or walking into your week? Explain how you get ready, how you set your pace, and how you cool down.',
       'Tell me about how you first started jogging or walking. Why did you start, and how has it changed your life since then?',
     ],
   },
   cafe: {
     label: '카페 가기',
     questions: [
-      'You indicated that you like going to cafes. Describe a cafe you often go to. What does it look like and what makes it special?',
-      'What do you usually do at a cafe? What do you order, who do you go with, and how long do you usually stay?',
-      'Tell me about a memorable experience you had at a cafe. What happened, who were you with, and how did you feel?',
+      'You indicated that you spend time in cafes. If a friend asked you to recommend one, which would it be? Describe its interior, its mood, and what it is known for.',
+      'Some people work in cafes, and others just chat. What about you? Tell me how a normal cafe visit goes, starting from the moment you order.',
+      'Tell me about a cafe visit that did not turn out to be an ordinary one. What started it, how did the people around you act, and how do you look back on it now?',
     ],
   },
   domestic_travel: {
@@ -48,21 +49,21 @@ export const SURVEY_TOPICS = {
     questions: [
       'You indicated that you like to travel within your country. Where do you like to go, and why do you like those places?',
       'Tell me about how you usually prepare for a trip. What do you do before you leave, and what do you pack?',
-      'Tell me about the most memorable domestic trip you have taken. Where did you go, who did you go with, and what happened during the trip?',
+      'Of all the trips you have taken inside your country, which one would you like to repeat? Tell me what you did there and which moment was the best.',
     ],
   },
   home_vacation: {
     label: '집에서 보내는 휴가',
     questions: [
-      'You said that you spend your vacations at home. What do you usually do at home during your vacation?',
+      'You said that you stay home for your vacations. What makes home a good place to rest, and how do you fill those free days?',
       'Who do you like to spend time with when you are on vacation at home? What do you do together?',
-      'Tell me about a memorable vacation you spent at home. What did you do, and why was it special?',
+      'Tell me about a vacation at home that went differently from the others. What had you planned to do, and how did you really spend the time?',
     ],
   },
   cooking: {
     label: '요리하기',
     questions: [
-      'You indicated that you enjoy cooking. What kinds of dishes do you like to cook? Tell me about your favorite dish to make.',
+      'You indicated that you cook. What is your signature dish? Describe its taste, its ingredients, and the people you like to make it for.',
       'Describe the process of making one of your favorite dishes, step by step, from shopping for ingredients to serving it.',
       'Tell me about a time when something went wrong while you were cooking. What happened and how did you handle it?',
     ],
@@ -80,15 +81,15 @@ export const SURVEY_TOPICS = {
     questions: [
       'You indicated that you like to travel abroad. Which countries or cities have you visited? Describe one of those places in detail.',
       'What do you usually do when you travel overseas? Tell me about the kinds of things you like to do and see in other countries.',
-      'Tell me about a memorable or unexpected thing that happened during one of your trips abroad. What happened and how did you deal with it?',
+      'Traveling abroad is full of surprises. Tell me about one that you did not see coming, and explain how you got through it.',
     ],
   },
   shopping: {
     label: '쇼핑하기',
     questions: [
       'You said that you like shopping. Where do you usually go shopping? Describe the store or shopping area you like the most.',
-      'Tell me about your shopping habits. When do you go shopping, who do you go with, and what do you usually buy?',
-      'Tell me about a memorable shopping experience. Maybe you found a great deal, or something went wrong. Describe what happened.',
+      'Are you a planner or an impulse buyer? Explain how you shop, from noticing that you need something to carrying it home.',
+      'Think of a purchase that you are very glad about or deeply regret. How did you come to buy it, and what happened after that?',
     ],
   },
   concert: {
@@ -356,15 +357,15 @@ export const UNEXPECTED_TOPICS = [
     questions: [
       'I would like to know about recycling in your country. How do people recycle, and what kinds of items do they separate?',
       'Tell me about how you recycle at home. What is the process, and how often do you take out the recyclables?',
-      'Have you ever had a problem related to recycling? Tell me what happened and how you dealt with it.',
+      'Tell me about a time when you were confused about how to throw something away, or when someone complained about the trash. How was it sorted out?',
     ],
   },
   {
     label: '은행',
     questions: [
-      'Describe a bank you usually go to. Where is it, and what does it look like inside?',
+      'What is the bank branch near your home like? Tell me about the building, the counters, the machines, and the people who work there.',
       'What do you usually do when you visit a bank? Describe the steps from the moment you walk in.',
-      'Tell me about a memorable experience you had at a bank. What happened, and how was it resolved?',
+      'Tell me about a time when a simple visit to the bank became complicated. What caused the trouble, and how did you leave in the end?',
     ],
   },
   {
@@ -372,7 +373,7 @@ export const UNEXPECTED_TOPICS = [
     questions: [
       'Describe the weather and seasons in your country. Which season do you like the most, and why?',
       'How has the weather in your country changed compared to when you were a child?',
-      'Tell me about a time when the weather affected your plans. What happened and what did you do?',
+      'Tell me about a day when you were caught in terrible weather. Where were you, how did you stay safe, and what did you have to give up?',
     ],
   },
   {
@@ -520,9 +521,9 @@ export const ROLEPLAYS = [
     label: '콘서트 예매',
     banks: ['concert', 'music'],
     questions: [
-      'I would like to give you a situation and ask you to act it out. You want to buy tickets for a concert. Call the ticket office and ask three or four questions to get the information you need.',
-      'I am sorry, but there is a problem I need you to resolve. When you arrive at the concert hall, you find out that the tickets you bought are for the wrong date. Call the ticket office, explain the situation, and suggest two or three alternatives to solve the problem.',
-      'That is the end of the situation. Have you ever had a problem when making a reservation or buying tickets? Tell me what happened in detail and how you solved it.',
+      'I would like to give you a situation and ask you to act it out. An orchestra is performing in your town, and you hope to take your parents. Phone the concert hall and ask three or four questions so that you can decide which seats to book.',
+      'I am sorry, but there is a problem I need you to resolve. At the entrance, the staff member scans your tickets and says they were for yesterday. Your parents are waiting beside you. Explain how this could have happened, and propose two or three things the concert hall could do for you.',
+      'That is the end of the situation. Tell me about a time when you mixed up a date or a time. How did you find out, and what did it cost you?',
     ],
   },
   {
@@ -691,7 +692,7 @@ export const ROLEPLAYS = [
     label: '집 구하기',
     banks: ['home_vacation', 'home_improvement'],
     questions: [
-      'I would like to give you a situation and ask you to act it out. You are looking for a place to rent. Call a real estate office and ask three or four questions about a home that you saw in an advertisement.',
+      'I would like to give you a situation and ask you to act it out. Your lease ends soon, and an advertisement for a small house has caught your eye. Phone the owner and ask three or four questions to find out if it is right for you.',
       'I am sorry, but there is a problem I need you to resolve. A week after you move in, the heating stops working in the middle of winter. Call the building manager, describe the situation, and suggest two or three ways to deal with it tonight.',
       'That is the end of the situation. Tell me about something that broke in a place where you lived. How long did it take to repair, and what did you do until then?',
     ],
