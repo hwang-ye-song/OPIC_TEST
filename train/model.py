@@ -6,20 +6,45 @@ import numpy as np
 import torch
 from torch import nn
 from torch.utils.data import DataLoader, Dataset
-from transformers import AutoConfig, AutoModel
+from transformers import AutoConfig, AutoModel, WhisperConfig, WhisperFeatureExtractor, WhisperModel
 
 from common import DIMS, SR, crop_starts, load_crop, targets
+
+
+class WhisperMel(nn.Module):
+    """Whisper 입력(30초 log-mel)을 GPU 에서 만든다. 입력은 load_crop 처럼 분산 1로 맞춘 음성."""
+
+    def __init__(self, n_mels):
+        super().__init__()
+        fe = WhisperFeatureExtractor(feature_size=n_mels)
+        self.register_buffer("filters", torch.from_numpy(fe.mel_filters).float(), persistent=False)
+        self.register_buffer("window", torch.hann_window(400), persistent=False)
+
+    def forward(self, x):
+        x = nn.functional.pad(x.float() * 0.1, (0, max(0, 30 * SR - x.shape[1])))[:, : 30 * SR]  # 대화 음성의 보통 크기로
+        spec = torch.stft(x, 400, 160, window=self.window, return_complex=True)[..., :-1].abs() ** 2
+        mel = torch.clamp(self.filters.T @ spec, min=1e-10).log10()
+        mel = torch.maximum(mel, mel.amax((1, 2), keepdim=True) - 8.0)
+        return (mel + 4.0) / 4.0
 
 
 class Scorer(nn.Module):
     def __init__(self, base="facebook/wav2vec2-base", mean=None, std=None, config=None, grad_ckpt=False):
         super().__init__()
-        if config is None:
+        kind = (config or {}).get("model_type") or ("whisper" if "whisper" in base else None)
+        self.whisper = kind == "whisper"
+        if self.whisper:  # Whisper 는 인코더만 쓴다
+            cfg = WhisperConfig(**{k: v for k, v in config.items() if k != "model_type"}) if config else None
+            whole = WhisperModel(cfg) if cfg else WhisperModel.from_pretrained(base)
+            self.encoder = whole.encoder
+            self.mel = WhisperMel(self.encoder.config.num_mel_bins)
+        elif config is None:
             self.encoder = AutoModel.from_pretrained(base, layerdrop=0.0)
         else:  # 체크포인트에서 복원할 때는 사전학습 가중치를 다시 받지 않는다
             config = dict(config)
             self.encoder = AutoModel.from_config(AutoConfig.for_model(config.pop("model_type"), **config))
-        self.encoder.freeze_feature_encoder()
+        if not self.whisper:
+            self.encoder.freeze_feature_encoder()
         if grad_ckpt:
             self.encoder.gradient_checkpointing_enable()
         h = self.encoder.config.hidden_size
@@ -30,8 +55,12 @@ class Scorer(nn.Module):
     def forward(self, x, lengths):
         """표준화된 점수를 돌려준다. 실제 점수는 unscale() 로 바꾼다."""
         # wav2vec2-base 와 wavlm-base-plus 는 group norm 모델이라 attention_mask 없이 0으로 채운 입력을 쓰고, 평균만 실제 구간에서 낸다.
-        h = self.encoder(x).last_hidden_state
-        frames = self.encoder._get_feat_extract_output_lengths(lengths).clamp(1, h.shape[1])
+        if self.whisper:  # 30초로 채운 입력, 인코더 한 칸은 20ms (320샘플)
+            h = self.encoder(self.mel(x).to(self.encoder.conv1.weight.dtype)).last_hidden_state
+            frames = (lengths // 320).clamp(1, h.shape[1])
+        else:
+            h = self.encoder(x).last_hidden_state
+            frames = self.encoder._get_feat_extract_output_lengths(lengths).clamp(1, h.shape[1])
         mask = (torch.arange(h.shape[1], device=h.device)[None] < frames[:, None]).unsqueeze(-1)
         pooled = (h.float() * mask).sum(1) / mask.sum(1)
         return self.head(pooled)

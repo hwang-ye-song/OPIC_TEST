@@ -6,14 +6,16 @@ python train/llm_train.py --data "D:/Desktop/OPIC/정리" --run llm --asr train/
 import argparse
 import math
 import os
+
+os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")  # 메모리 조각으로 생기는 OOM 줄이기 (torch 보다 먼저)
 import random
 import time
 
 import numpy as np
 import torch
-from peft import LoraConfig, get_peft_model
+from peft import LoraConfig, get_peft_model, prepare_model_for_kbit_training
 from torch import nn
-from transformers import AutoModel, AutoTokenizer
+from transformers import AutoModel, AutoTokenizer, BitsAndBytesConfig
 
 from common import DIMS, OUT, keep_awake, read_csv, report, save_predictions, score_metrics, targets
 from text_train import features
@@ -26,10 +28,17 @@ def prompt(q, a):
 
 
 class LLMScorer(nn.Module):
-    def __init__(self, base, mean, std, rank, grad_ckpt):
+    def __init__(self, base, mean, std, rank, grad_ckpt, qlora=False):
         super().__init__()
-        enc = AutoModel.from_pretrained(base, dtype=torch.bfloat16, use_kernels=False)  # 허브 커널(triton 필요)은 Windows 에서 못 씀
-        if grad_ckpt:
+        quant = BitsAndBytesConfig(load_in_4bit=True, bnb_4bit_quant_type="nf4", bnb_4bit_compute_dtype=torch.bfloat16,
+                                   bnb_4bit_use_double_quant=True) if qlora else None
+        # 허브 커널(triton 필요)은 Windows 에서 못 써서 끈다
+        enc = AutoModel.from_pretrained(base, dtype=torch.bfloat16, use_kernels=False, quantization_config=quant,
+                                        device_map={"": 0} if qlora else None)
+        if qlora:  # 4비트로 올린 가중치는 얼리고 LoRA 만 학습 (QLoRA)
+            enc = prepare_model_for_kbit_training(enc, use_gradient_checkpointing=grad_ckpt,
+                                                  gradient_checkpointing_kwargs={"use_reentrant": False})
+        elif grad_ckpt:
             enc.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False})
             enc.enable_input_require_grads()
         self.encoder = get_peft_model(enc, LoraConfig(r=rank, lora_alpha=2 * rank, lora_dropout=0.05, target_modules=TARGETS))
@@ -98,6 +107,8 @@ def main():
     ap.add_argument("--limit-train", type=int, default=0)
     ap.add_argument("--limit-eval", type=int, default=0, help="시험 학습에서 val 일부로만 재기")
     ap.add_argument("--no-grad-ckpt", action="store_true")
+    ap.add_argument("--eval-batch", type=int, default=0, help="평가 배치 (기본: 4비트면 학습 배치와 같게, 아니면 4배)")
+    ap.add_argument("--qlora", action="store_true", help="기반 모델을 4비트로 올린다 (8GB 에 안 들어가는 큰 모델)")
     ap.add_argument("--seed", type=int, default=42)
     a = ap.parse_args()
     out = OUT / a.run
@@ -124,9 +135,10 @@ def main():
     if tokenizer.pad_token is None:
         tokenizer.pad_token = tokenizer.eos_token
     tr = Batches(parts["train"], tokenizer, a.batch, a.max_len)
-    va = Batches(parts["val"], tokenizer, a.batch * 4, a.max_len)
+    eb = a.eval_batch or (a.batch if a.qlora else a.batch * 4)  # 4B 는 평가 배치 16 에서 OOM 이 났다
+    va = Batches(parts["val"], tokenizer, eb, a.max_len)
     y = tr.y.numpy()
-    model = LLMScorer(a.base, y.mean(0), y.std(0), a.rank, not a.no_grad_ckpt).cuda()
+    model = LLMScorer(a.base, y.mean(0), y.std(0), a.rank, not a.no_grad_ckpt, a.qlora).cuda()
     params = [p for p in model.encoder.parameters() if p.requires_grad]
     print(f"{a.base}: 학습 파라미터 {sum(p.numel() for p in params) / 1e6:.1f}M, train {len(tr.text)}, val {len(va.text)}", flush=True)
     opt = torch.optim.AdamW([{"params": params, "lr": a.lr}, {"params": model.head.parameters(), "lr": 5e-4}], weight_decay=0.01)
@@ -180,6 +192,7 @@ def main():
                     raise SystemExit("[중단] 손실이 NaN/Inf 예요.")
             if u % a.save_steps == 0:
                 save_last()
+        save_last()  # 평가에서 멈춰도 학습한 에폭은 남게
         t1 = time.perf_counter()
         m = score_metrics(va.y.numpy(), predict(model, va))["mean"]
         print(f"== 에폭 {e + 1}: val QWK {m['qwk']:.3f} MAE {m['mae']:.3f} r {m['pearson']:.3f} | 학습 {t1 - t0:.0f}초 평가 {time.perf_counter() - t1:.0f}초 | "
@@ -193,7 +206,7 @@ def main():
 
     model.load_state_dict(torch.load(out / "best.pt", map_location="cpu", weights_only=False)["model"], strict=False)
     for s in ("val",) if a.limit_train else ("val", "test"):  # 시험 학습은 test 를 보지 않는다
-        pred = predict(model, Batches(parts[s], tokenizer, a.batch * 4, a.max_len))
+        pred = predict(model, Batches(parts[s], tokenizer, eb, a.max_len))
         save_predictions(out / f"{s}_predictions.csv", parts[s], pred)
         print(report(f"{a.run} {s} (에폭 {state['best_epoch']})", parts[s], pred, out / f"{s}_report.md"), flush=True)
 
