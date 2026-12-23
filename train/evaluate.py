@@ -29,7 +29,8 @@ def main():
     model.load_state_dict(ck["model"])
     model.cuda()
     rows = [r for r in read_csv(a.split) if r["split"] == a.set]
-    pred = predict(model, eval_loader(rows, a.data, ck["crop"], a.crops, a.batch, a.workers), len(rows), torch.float16)
+    amp = torch.bfloat16 if model.whisper else torch.float16  # Whisper 는 fp16 에서 값이 넘친다
+    pred = predict(model, eval_loader(rows, a.data, ck["crop"], a.crops, a.batch, a.workers), len(rows), amp)
     save_predictions(out / f"{a.set}_predictions.csv", rows, pred)
     print(report(f"{a.run} {a.set} (에폭 {ck['epoch']}, 음성당 최대 {a.crops}개 크롭 평균)", rows, pred, out / f"{a.set}_report.md"))
 
