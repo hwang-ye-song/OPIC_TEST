@@ -40,8 +40,22 @@ def load_oof(runs):
     return pred, emb
 
 
+def load_frozen(folder, max_chunks):
+    """extract_frozen.py 결과: 문항별 (조각 수, 1280+2304) 배열. 앞에서부터 max_chunks 조각까지."""
+    out = {}
+    for f in sorted(os.listdir(folder)):
+        if not f.endswith(".npz") or f.startswith("limit_"):
+            continue
+        z = np.load(os.path.join(folder, f))
+        feat = np.concatenate([z["whisper"], z["wavlm"]], 1)
+        o = np.concatenate([[0], np.cumsum(z["counts"])])
+        for i, w in enumerate(z["wav_path"]):
+            out[str(w)] = feat[o[i]:o[i] + min(int(z["counts"][i]), max_chunks)]
+    return out
+
+
 class Speakers:
-    def __init__(self, rows, pred, emb, answers):
+    def __init__(self, rows, pred, emb, answers, audio=None):
         by = collections.defaultdict(list)
         for r in rows:
             by[r["speaker_id"]].append(r)
@@ -64,11 +78,22 @@ class Speakers:
                 self.q[i, j] = int(r["question_no"])
                 self.y[i, j] = [float(r[d]) for d in DIMS]
                 self.mask[i, j] = True
+        self.aud = None
+        if audio is not None:
+            C = max(len(audio[r["wav_path"]]) for v in self.rows for r in v)
+            D = next(iter(audio.values())).shape[1]
+            self.aud = np.zeros((S, L, C, D), np.float16)
+            self.amask = np.zeros((S, L, C), bool)
+            for i, v in enumerate(self.rows):
+                for j, r in enumerate(v):
+                    c = audio[r["wav_path"]]
+                    self.aud[i, j, :len(c)], self.amask[i, j, :len(c)] = c, True
         self.base = np.stack([[pred[r["wav_path"]] for r in v] + [np.zeros(4)] * (L - len(v)) for v in self.rows]).astype(np.float32)
 
     def tensors(self, idx):
         f = lambda a: torch.from_numpy(a[idx]).cuda()
-        return f(self.emb), f(self.x), f(self.q), f(self.mask), f(self.base), f(self.y), torch.from_numpy(self.grade[idx]).cuda()
+        aud = (f(self.aud).float(), f(self.amask)) if self.aud is not None else None
+        return f(self.emb), f(self.x), f(self.q), f(self.mask), f(self.base), f(self.y), torch.from_numpy(self.grade[idx]).cuda(), aud
 
     def flat(self, out):
         """화자×문항 배열을 rows 순서의 문항 목록으로 편다."""
@@ -77,8 +102,13 @@ class Speakers:
 
 
 class SpeakerModel(nn.Module):
-    def __init__(self, emb_dim, d=128, layers=2, drop=0.2):
+    def __init__(self, emb_dim, d=128, layers=2, drop=0.2, aud_dim=0, use_text=True):
         super().__init__()
+        self.use_text = use_text
+        if aud_dim:  # 조각 벡터 → 문항 벡터 (조각마다 가중치를 배워 평균)
+            self.anorm = nn.LayerNorm(aud_dim)
+            self.ain = nn.Sequential(nn.Dropout(drop), nn.Linear(aud_dim, d), nn.GELU())
+            self.apool = nn.Linear(d, 1)
         self.inp = nn.Sequential(nn.Dropout(drop), nn.Linear(emb_dim, d))
         self.xin = nn.Linear(7, d)
         self.qemb = nn.Embedding(20, d)
@@ -89,8 +119,16 @@ class SpeakerModel(nn.Module):
         self.grade = nn.Sequential(nn.Linear(d, d), nn.GELU(), nn.Dropout(drop), nn.Linear(d, len(GRADES)))
         nn.init.zeros_(self.item.weight), nn.init.zeros_(self.item.bias)  # 처음엔 문항 모델 예측 그대로
 
-    def forward(self, emb, x, q, mask, base):
-        h = self.norm(self.inp(emb) + self.xin(x) + self.qemb(q))
+    def forward(self, emb, x, q, mask, base, aud=None):
+        h = self.xin(x) + self.qemb(q)
+        if self.use_text:
+            h = h + self.inp(emb)
+        if aud is not None:
+            a, am = aud
+            a = self.ain(self.anorm(a))
+            w = self.apool(a).squeeze(-1).masked_fill(~am, -1e4).softmax(-1)
+            h = h + (w.unsqueeze(-1) * a).sum(-2)
+        h = self.norm(h)
         h = self.enc(h, src_key_padding_mask=~mask)
         items = base + self.item(h)  # 문항 모델 예측을 다른 답변을 보고 고친다
         m = (mask & (q != 1)).unsqueeze(-1).float()  # 등급은 1번 자기소개를 빼고
@@ -104,8 +142,8 @@ def run_model(models, data, bs=64):
         m.eval()
         it, pr = [], []
         for i in range(0, len(data.ids), bs):
-            emb, x, q, mask, base, _, _ = data.tensors(np.arange(i, min(i + bs, len(data.ids))))
-            a, g = m(emb, x, q, mask, base)
+            emb, x, q, mask, base, _, _, aud = data.tensors(np.arange(i, min(i + bs, len(data.ids))))
+            a, g = m(emb, x, q, mask, base, aud)
             it.append(a.cpu().numpy()), pr.append(g.softmax(-1).cpu().numpy())
         items.append(np.concatenate(it)), probs.append(np.concatenate(pr))
     return np.mean(items, 0), np.mean(probs, 0)
@@ -122,21 +160,22 @@ def evaluate(data, items, probs, cuts, train_rows=None):
 
 def train_one(tr, va, seed, a, cuts):
     torch.manual_seed(seed), np.random.seed(seed)
-    model = SpeakerModel(tr.emb.shape[-1], a.dim, a.layers, a.drop).cuda()
+    model = SpeakerModel(tr.emb.shape[-1], a.dim, a.layers, a.drop, tr.aud.shape[-1] if tr.aud is not None else 0,
+                         not a.no_text_emb).cuda()
     opt = torch.optim.AdamW(model.parameters(), lr=a.lr, weight_decay=0.05)
     best, state, best_ep = -1, None, 0
     for ep in range(a.epochs):
         model.train()
         perm = np.random.permutation(len(tr.ids))
         for i in range(0, len(perm), a.batch):
-            emb, x, q, mask, base, y, g = tr.tensors(perm[i:i + a.batch])
+            emb, x, q, mask, base, y, g, aud = tr.tensors(perm[i:i + a.batch])
             if a.item_drop:  # 답변 일부를 가려 몇 문항만 있어도 버티게
                 keep = torch.rand(mask.shape, device=mask.device) > a.item_drop
                 keep[:, 0] = True
                 mask_in = mask & keep
             else:
                 mask_in = mask
-            items, logit = model(emb, x, q, mask_in, base)
+            items, logit = model(emb, x, q, mask_in, base, aud)
             l_item = ((items - y) ** 2).mean(-1)[mask].mean()
             l_grade = nn.functional.cross_entropy(logit, g)
             loss = l_item + a.grade_w * l_grade
@@ -170,6 +209,9 @@ def main():
     ap.add_argument("--item-drop", type=float, default=0.15)
     ap.add_argument("--grade-w", type=float, default=0.5)
     ap.add_argument("--seeds", type=int, default=5)
+    ap.add_argument("--frozen", help="extract_frozen.py 결과 폴더 (음성 조각 벡터)")
+    ap.add_argument("--max-chunks", type=int, default=8, help="문항마다 앞에서부터 쓸 30초 조각 수 (1 = 앞 30초만)")
+    ap.add_argument("--no-text-emb", action="store_true", help="텍스트 내부 표현은 빼고 예측값·길이만")
     ap.add_argument("--test", action="store_true", help="test 예측도 저장 (마지막에 한 번만)")
     a = ap.parse_args()
     out = OUT / a.run
@@ -182,7 +224,8 @@ def main():
         if r["wav_path"] in pred:
             parts[r["split"]].append(r)
     print({k: len(v) for k, v in parts.items()}, flush=True)
-    tr, va = Speakers(parts["train"], pred, emb, answers), Speakers(parts["val"], pred, emb, answers)
+    audio = load_frozen(a.frozen, a.max_chunks) if a.frozen else None
+    tr, va = Speakers(parts["train"], pred, emb, answers, audio), Speakers(parts["val"], pred, emb, answers, audio)
     cuts = cutoffs(*speaker_means(parts["train"], targets(parts["train"])))
 
     # 기준: 문항 모델 예측만 (oof 평균) 으로 낸 점수와 등급
@@ -207,7 +250,7 @@ def main():
     res = {"val": {"qwk": mm["qwk"], "mae": mm["mae"], "grade_direct": float(acc), "grade_cut": float(cut_acc)},
            "baseline_val": {"qwk": m0["qwk"], "mae": m0["mae"]}, "args": vars(a)}
     if a.test:
-        te = Speakers(parts["test"], pred, emb, answers)
+        te = Speakers(parts["test"], pred, emb, answers, audio)
         it, pr = run_model(models, te)
         mt, acc_t, cut_t = evaluate(te, it, pr, cuts)
         rows, flat = te.flat(it)
