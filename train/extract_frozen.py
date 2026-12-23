@@ -49,17 +49,19 @@ def encode(chunks, wh, mel, wl):
     for j, c in enumerate(chunks):
         x[j, :len(c)] = torch.as_tensor(c)
     x = x.cuda()
-    # Whisper: 30초 mel, 한 칸 20ms
-    h = wh(mel(x).half()).last_hidden_state.float()
-    n = (lens // 320).clamp(1, h.shape[1]).cuda()
-    m = (torch.arange(h.shape[1], device=h.device)[None] < n[:, None]).unsqueeze(-1).float()
-    a = (h * m).sum(1) / m.sum(1)
+    if wh is None:
+        a = torch.zeros(len(chunks), 0, device=x.device)
+    else:  # Whisper: 30초 mel, 한 칸 20ms
+        h = wh(mel(x).half()).last_hidden_state.float()
+        n = (lens // 320).clamp(1, h.shape[1]).cuda()
+        m = (torch.arange(h.shape[1], device=h.device)[None] < n[:, None]).unsqueeze(-1).float()
+        a = (h * m).sum(1) / m.sum(1)
     # WavLM: 실제 길이만큼만 (채운 0 은 넣지 않으려고 길이별로 묶음 안에서 마스크)
     L = int(lens.max())
     with torch.autocast("cuda", dtype=torch.float16):
         hs = wl(x[:, :L], output_hidden_states=True).hidden_states
     f = wl._get_feat_extract_output_lengths(lens).clamp(1).cuda()
-    m2 = (torch.arange(hs[0].shape[1], device=h.device)[None] < f[:, None]).unsqueeze(-1).float()
+    m2 = (torch.arange(hs[0].shape[1], device=x.device)[None] < f[:, None]).unsqueeze(-1).float()
     b = torch.cat([(hs[k].float() * m2).sum(1) / m2.sum(1) for k in LAYERS], 1)
     return a.half().cpu().numpy(), b.half().cpu().numpy()
 
@@ -73,14 +75,17 @@ def main():
     ap.add_argument("--chunks", type=int, default=12, help="한 번에 GPU 에 넣는 조각 수")
     ap.add_argument("--limit", type=int, default=0, help="속도 측정용: 앞 n 문항만")
     ap.add_argument("--workers", type=int, default=4)
+    ap.add_argument("--no-whisper", action="store_true", help="WavLM 만 (Whisper large 인코더가 느려서)")
     a = ap.parse_args()
     keep_awake()
     os.makedirs(a.out, exist_ok=True)
     rows = read_csv(a.split)
     if a.limit:
         rows = rows[:a.limit]
-    wh = WhisperModel.from_pretrained("openai/whisper-large-v3-turbo", dtype=torch.float16).encoder.cuda().eval()
-    mel = WhisperMel(wh.config.num_mel_bins).cuda()
+    wh = mel = None
+    if not a.no_whisper:
+        wh = WhisperModel.from_pretrained("openai/whisper-large-v3-turbo", dtype=torch.float16).encoder.cuda().eval()
+        mel = WhisperMel(wh.config.num_mel_bins).cuda()
     wl = AutoModel.from_pretrained("microsoft/wavlm-base-plus").cuda().eval()
 
     for s0 in range(0, len(rows), a.shard):
