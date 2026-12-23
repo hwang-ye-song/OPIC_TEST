@@ -1,0 +1,223 @@
+"""화자 단위 모델: 한 사람의 답변(최대 15개)을 한꺼번에 보고 문항 점수와 최종 등급을 함께 예측한다.
+
+재료는 text_train.py --folds K --fold i 로 만든 oof.npz 들이다. 학습 문항은 그 문항을 빼고 학습한 모델의 예측과
+내부 표현을 쓰고, val·test 는 K 개 모델의 평균을 쓴다. 고르는 것은 val 로만 한다.
+
+python train/speaker_train.py --data "D:/Desktop/OPIC/정리" --oof text_f0 text_f1 text_f2 text_f3 --asr train/out/asr.csv --run speaker
+"""
+import argparse
+import collections
+import json
+import os
+
+import numpy as np
+import torch
+from torch import nn
+
+from common import DIMS, OUT, read_csv, report, save_predictions, score_metrics, targets
+from rater_agreement import GRADES, cutoffs, speaker_means
+from text_train import features
+
+
+def load_oof(runs):
+    """문항별 예측(4)과 내부 표현. 학습 문항은 한 묶음에서, val·test 는 묶음 평균."""
+    pred, emb, n = {}, {}, collections.Counter()
+    for run in runs:
+        z = np.load(OUT / run / "oof.npz")
+        held = int(z["held"][0])
+        for i, w in enumerate(z["wav_path"]):
+            w = str(w)
+            p, e = z["pred"][i], z["emb"][i].astype(np.float32)
+            if i < held:  # 학습 문항: 그 문항을 본 적 없는 모델의 값
+                pred[w], emb[w], n[w] = p, e, -1
+            elif n[w] >= 0:
+                pred[w] = pred.get(w, 0) + p
+                emb[w] = emb.get(w, 0) + e
+                n[w] += 1
+    for w, k in n.items():
+        if k > 0:
+            pred[w], emb[w] = pred[w] / k, emb[w] / k
+    return pred, emb
+
+
+class Speakers:
+    def __init__(self, rows, pred, emb, answers):
+        by = collections.defaultdict(list)
+        for r in rows:
+            by[r["speaker_id"]].append(r)
+        self.ids = list(by)
+        self.rows = [sorted(by[s], key=lambda r: int(r["question_no"])) for s in self.ids]
+        L = max(len(v) for v in self.rows)
+        S, E = len(self.ids), next(iter(emb.values())).shape[0]
+        self.emb = np.zeros((S, L, E), np.float32)
+        self.x = np.zeros((S, L, 7), np.float32)  # 예측 4 + 길이·단어 수·말 빠르기
+        self.q = np.zeros((S, L), np.int64)
+        self.y = np.zeros((S, L, 4), np.float32)
+        self.mask = np.zeros((S, L), bool)
+        self.grade = np.array([GRADES.index(v[0]["grade"]) for v in self.rows])
+        for i, v in enumerate(self.rows):
+            for j, r in enumerate(v):
+                w = r["wav_path"]
+                self.emb[i, j] = emb[w]
+                self.x[i, j, :4] = (pred[w] - 3.0) / 1.0
+                self.x[i, j, 4:] = features(float(r["seconds"]), answers[w])
+                self.q[i, j] = int(r["question_no"])
+                self.y[i, j] = [float(r[d]) for d in DIMS]
+                self.mask[i, j] = True
+        self.base = np.stack([[pred[r["wav_path"]] for r in v] + [np.zeros(4)] * (L - len(v)) for v in self.rows]).astype(np.float32)
+
+    def tensors(self, idx):
+        f = lambda a: torch.from_numpy(a[idx]).cuda()
+        return f(self.emb), f(self.x), f(self.q), f(self.mask), f(self.base), f(self.y), torch.from_numpy(self.grade[idx]).cuda()
+
+    def flat(self, out):
+        """화자×문항 배열을 rows 순서의 문항 목록으로 편다."""
+        rows = [r for v in self.rows for r in v]
+        return rows, np.concatenate([out[i, :len(v)] for i, v in enumerate(self.rows)])
+
+
+class SpeakerModel(nn.Module):
+    def __init__(self, emb_dim, d=128, layers=2, drop=0.2):
+        super().__init__()
+        self.inp = nn.Sequential(nn.Dropout(drop), nn.Linear(emb_dim, d))
+        self.xin = nn.Linear(7, d)
+        self.qemb = nn.Embedding(20, d)
+        self.norm = nn.LayerNorm(d)
+        layer = nn.TransformerEncoderLayer(d, 4, d * 2, drop, batch_first=True, norm_first=True)
+        self.enc = nn.TransformerEncoder(layer, layers)
+        self.item = nn.Linear(d, 4)
+        self.grade = nn.Sequential(nn.Linear(d, d), nn.GELU(), nn.Dropout(drop), nn.Linear(d, len(GRADES)))
+        nn.init.zeros_(self.item.weight), nn.init.zeros_(self.item.bias)  # 처음엔 문항 모델 예측 그대로
+
+    def forward(self, emb, x, q, mask, base):
+        h = self.norm(self.inp(emb) + self.xin(x) + self.qemb(q))
+        h = self.enc(h, src_key_padding_mask=~mask)
+        items = base + self.item(h)  # 문항 모델 예측을 다른 답변을 보고 고친다
+        m = (mask & (q != 1)).unsqueeze(-1).float()  # 등급은 1번 자기소개를 빼고
+        return items, self.grade((h * m).sum(1) / m.sum(1).clamp(min=1))
+
+
+@torch.no_grad()
+def run_model(models, data, bs=64):
+    items, probs = [], []
+    for m in models:
+        m.eval()
+        it, pr = [], []
+        for i in range(0, len(data.ids), bs):
+            emb, x, q, mask, base, _, _ = data.tensors(np.arange(i, min(i + bs, len(data.ids))))
+            a, g = m(emb, x, q, mask, base)
+            it.append(a.cpu().numpy()), pr.append(g.softmax(-1).cpu().numpy())
+        items.append(np.concatenate(it)), probs.append(np.concatenate(pr))
+    return np.mean(items, 0), np.mean(probs, 0)
+
+
+def evaluate(data, items, probs, cuts, train_rows=None):
+    rows, flat = data.flat(items)
+    m = score_metrics(targets(rows), flat)["mean"]
+    acc = (probs.argmax(1) == data.grade).mean()
+    x, g = speaker_means(rows, flat)
+    via_cut = (np.searchsorted(cuts, x, side="right") == g).mean()
+    return m, acc, via_cut
+
+
+def train_one(tr, va, seed, a, cuts):
+    torch.manual_seed(seed), np.random.seed(seed)
+    model = SpeakerModel(tr.emb.shape[-1], a.dim, a.layers, a.drop).cuda()
+    opt = torch.optim.AdamW(model.parameters(), lr=a.lr, weight_decay=0.05)
+    best, state, best_ep = -1, None, 0
+    for ep in range(a.epochs):
+        model.train()
+        perm = np.random.permutation(len(tr.ids))
+        for i in range(0, len(perm), a.batch):
+            emb, x, q, mask, base, y, g = tr.tensors(perm[i:i + a.batch])
+            if a.item_drop:  # 답변 일부를 가려 몇 문항만 있어도 버티게
+                keep = torch.rand(mask.shape, device=mask.device) > a.item_drop
+                keep[:, 0] = True
+                mask_in = mask & keep
+            else:
+                mask_in = mask
+            items, logit = model(emb, x, q, mask_in, base)
+            l_item = ((items - y) ** 2).mean(-1)[mask].mean()
+            l_grade = nn.functional.cross_entropy(logit, g)
+            loss = l_item + a.grade_w * l_grade
+            opt.zero_grad(set_to_none=True)
+            loss.backward()
+            nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+            opt.step()
+        it, pr = run_model([model], va)
+        m, acc, _ = evaluate(va, it, pr, cuts)
+        score = m["qwk"] + acc * 0.2  # 문항 점수 위주, 등급도 같이
+        if score > best:
+            best, best_ep = score, ep + 1
+            state = {k: v.detach().clone() for k, v in model.state_dict().items()}
+    model.load_state_dict(state)
+    return model, best_ep
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--data", required=True)
+    ap.add_argument("--split", default=str(OUT / "split.csv"))
+    ap.add_argument("--asr", required=True)
+    ap.add_argument("--oof", nargs="+", required=True)
+    ap.add_argument("--run", required=True)
+    ap.add_argument("--epochs", type=int, default=60)
+    ap.add_argument("--batch", type=int, default=32)
+    ap.add_argument("--lr", type=float, default=3e-4)
+    ap.add_argument("--dim", type=int, default=128)
+    ap.add_argument("--layers", type=int, default=2)
+    ap.add_argument("--drop", type=float, default=0.2)
+    ap.add_argument("--item-drop", type=float, default=0.15)
+    ap.add_argument("--grade-w", type=float, default=0.5)
+    ap.add_argument("--seeds", type=int, default=5)
+    ap.add_argument("--test", action="store_true", help="test 예측도 저장 (마지막에 한 번만)")
+    a = ap.parse_args()
+    out = OUT / a.run
+    out.mkdir(parents=True, exist_ok=True)
+
+    pred, emb = load_oof(a.oof)
+    answers = {r["wav_path"]: r["text"] for r in read_csv(a.asr)}
+    parts = collections.defaultdict(list)
+    for r in read_csv(a.split):
+        if r["wav_path"] in pred:
+            parts[r["split"]].append(r)
+    print({k: len(v) for k, v in parts.items()}, flush=True)
+    tr, va = Speakers(parts["train"], pred, emb, answers), Speakers(parts["val"], pred, emb, answers)
+    cuts = cutoffs(*speaker_means(parts["train"], targets(parts["train"])))
+
+    # 기준: 문항 모델 예측만 (oof 평균) 으로 낸 점수와 등급
+    rows, flat = va.flat(va.base)
+    m0 = score_metrics(targets(rows), flat)["mean"]
+    x, g = speaker_means(rows, flat)
+    print(f"기준(문항 모델) val QWK {m0['qwk']:.3f} MAE {m0['mae']:.3f} | 등급(경계) {(np.searchsorted(cuts, x, side='right') == g).mean():.3f}", flush=True)
+
+    models = []
+    for s in range(a.seeds):
+        m, ep = train_one(tr, va, 100 + s, a, cuts)
+        it, pr = run_model([m], va)
+        mm, acc, cut_acc = evaluate(va, it, pr, cuts)
+        print(f"seed {s}: 최고 에폭 {ep} | val QWK {mm['qwk']:.3f} MAE {mm['mae']:.3f} | 등급 직접 {acc:.3f} 경계 {cut_acc:.3f}", flush=True)
+        models.append(m)
+    it, pr = run_model(models, va)
+    mm, acc, cut_acc = evaluate(va, it, pr, cuts)
+    print(f"== {a.seeds}개 평균: val QWK {mm['qwk']:.3f} MAE {mm['mae']:.3f} | 등급 직접 {acc:.3f} 경계 {cut_acc:.3f}", flush=True)
+    rows, flat = va.flat(it)
+    save_predictions(out / "val_predictions.csv", rows, flat)
+    print(report(f"{a.run} val", rows, flat, out / "val_report.md"), flush=True)
+    res = {"val": {"qwk": mm["qwk"], "mae": mm["mae"], "grade_direct": float(acc), "grade_cut": float(cut_acc)},
+           "baseline_val": {"qwk": m0["qwk"], "mae": m0["mae"]}, "args": vars(a)}
+    if a.test:
+        te = Speakers(parts["test"], pred, emb, answers)
+        it, pr = run_model(models, te)
+        mt, acc_t, cut_t = evaluate(te, it, pr, cuts)
+        rows, flat = te.flat(it)
+        save_predictions(out / "test_predictions.csv", rows, flat)
+        print(report(f"{a.run} test", rows, flat, out / "test_report.md"), flush=True)
+        print(f"== test: QWK {mt['qwk']:.3f} | 등급 직접 {acc_t:.3f} 경계 {cut_t:.3f}", flush=True)
+        res["test"] = {"qwk": mt["qwk"], "mae": mt["mae"], "grade_direct": float(acc_t), "grade_cut": float(cut_t)}
+    (out / "result.json").write_text(json.dumps(res, ensure_ascii=False, indent=2), "utf-8")
+    torch.save({"models": [m.state_dict() for m in models], "args": vars(a), "cuts": cuts}, out / "models.pt")
+
+
+if __name__ == "__main__":
+    main()

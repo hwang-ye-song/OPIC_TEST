@@ -36,10 +36,12 @@ class TextScorer(nn.Module):
         self.register_buffer("mean", torch.as_tensor(mean).float())
         self.register_buffer("std", torch.as_tensor(std).float())
 
-    def forward(self, tok, extra):
+    def forward(self, tok, extra, pooled=False):
         h = self.encoder(input_ids=tok["input_ids"], attention_mask=tok["attention_mask"]).last_hidden_state.float()
         mask = tok["attention_mask"].unsqueeze(-1)
-        return self.head(torch.cat([(h * mask).sum(1) / mask.sum(1), extra], 1))
+        v = (h * mask).sum(1) / mask.sum(1)
+        z = self.head(torch.cat([v, extra], 1))
+        return (z, v) if pooled else z
 
 
 class Batches:
@@ -65,15 +67,24 @@ class Batches:
 
 
 @torch.no_grad()
-def predict_text(model, data):
+def predict_text(model, data, pooled=False):
     model.eval()
     out = np.zeros((len(data.q), len(DIMS)))
+    emb = np.zeros((len(data.q), model.encoder.config.hidden_size), dtype=np.float16) if pooled else None
     for idx in data.order():
         tok, x, _ = data.get(idx)
         with torch.autocast("cuda", dtype=torch.bfloat16):
-            z = model(tok, x)
+            z, v = model(tok, x, pooled=True)
         out[idx] = (z.float() * model.std + model.mean).cpu().numpy()
-    return out
+        if pooled:
+            emb[idx] = v.float().cpu().numpy()
+    return (out, emb) if pooled else out
+
+
+def speaker_fold(speaker, k):
+    """화자 이름으로 정해지는 묶음 번호 (실행할 때마다 같다)."""
+    import hashlib
+    return int(hashlib.md5(speaker.encode()).hexdigest(), 16) % k
 
 
 def main():
@@ -90,6 +101,8 @@ def main():
     ap.add_argument("--grad-ckpt", action="store_true", help="큰 모델을 8GB 에 넣을 때")
     ap.add_argument("--limit-train", type=int, default=0)
     ap.add_argument("--seed", type=int, default=42)
+    ap.add_argument("--folds", type=int, default=0, help="화자 기준 묶음 수. --fold 와 함께 쓰면 그 묶음을 빼고 학습해 예측과 내부 표현을 oof.npz 로 저장")
+    ap.add_argument("--fold", type=int, default=-1)
     a = ap.parse_args()
     out = OUT / a.run
     if (out / "best.pt").exists():
@@ -109,6 +122,11 @@ def main():
         parts[r["split"]].append(r)
     if a.limit_train:
         parts["train"] = random.sample(parts["train"], a.limit_train)
+    held = []
+    if a.folds:
+        held = [r for r in parts["train"] if speaker_fold(r["speaker_id"], a.folds) == a.fold]
+        parts["train"] = [r for r in parts["train"] if speaker_fold(r["speaker_id"], a.folds) != a.fold]
+        print(f"묶음 {a.fold}/{a.folds}: 학습 {len(parts['train'])} / 빼 둔 학습 문항 {len(held)}", flush=True)
     out.mkdir(parents=True, exist_ok=True)
 
     if a.eval_only:
@@ -156,6 +174,11 @@ def main():
                 torch.save({"model": model.state_dict(), "config": model.encoder.config.to_dict(), "base": a.base, "epoch": epoch}, out / "best.pt")
         model.load_state_dict(torch.load(out / "best.pt", map_location="cpu", weights_only=False)["model"])
 
+    if a.folds:  # 화자 모델 재료: 빼 둔 문항 + val + test 의 예측과 내부 표현
+        rows = held + parts["val"] + parts["test"]
+        pred, emb = predict_text(model, Batches(rows, tokenizer, 64), pooled=True)
+        np.savez(out / "oof.npz", wav_path=np.array([r["wav_path"] for r in rows]), pred=pred.astype(np.float32), emb=emb,
+                 held=np.array([len(held)]))
     for s in ("val", "test"):
         pred = predict_text(model, Batches(parts[s], tokenizer, 64))
         save_predictions(out / f"{s}_predictions.csv", parts[s], pred)
