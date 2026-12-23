@@ -23,11 +23,11 @@ def load_oof(runs):
     """문항별 예측(4)과 내부 표현. 학습 문항은 한 묶음에서, val·test 는 묶음 평균."""
     pred, emb, n = {}, {}, collections.Counter()
     for run in runs:
-        z = np.load(OUT / run / "oof.npz")
-        held = int(z["held"][0])
+        z = dict(np.load(OUT / run / "oof.npz"))  # NpzFile 은 열 때마다 다시 읽으므로 한 번에 꺼낸다
+        held, P, Em = int(z["held"][0]), z["pred"], z["emb"].astype(np.float32)
         for i, w in enumerate(z["wav_path"]):
             w = str(w)
-            p, e = z["pred"][i], z["emb"][i].astype(np.float32)
+            p, e = P[i], Em[i]
             if i < held:  # 학습 문항: 그 문항을 본 적 없는 모델의 값
                 pred[w], emb[w], n[w] = p, e, -1
             elif n[w] >= 0:
@@ -46,7 +46,7 @@ def load_frozen(folder, max_chunks):
     for f in sorted(os.listdir(folder)):
         if not f.endswith(".npz") or f.startswith("limit_"):
             continue
-        z = np.load(os.path.join(folder, f))
+        z = dict(np.load(os.path.join(folder, f)))
         feat = np.concatenate([z["whisper"], z["wavlm"]], 1)
         o = np.concatenate([[0], np.cumsum(z["counts"])])
         for i, w in enumerate(z["wav_path"]):
