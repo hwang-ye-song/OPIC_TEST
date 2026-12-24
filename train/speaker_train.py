@@ -64,7 +64,7 @@ class Speakers:
         L = max(len(v) for v in self.rows)
         S, E = len(self.ids), next(iter(emb.values())).shape[0]
         self.emb = np.zeros((S, L, E), np.float32)
-        self.x = np.zeros((S, L, 7), np.float32)  # 예측 4 + 길이·단어 수·말 빠르기
+        self.x = np.zeros((S, L, 7 + FLU_DIM), np.float32)  # 예측 4 + 길이·단어 수·말 빠르기 (+ 유창성)
         self.q = np.zeros((S, L), np.int64)
         self.y = np.zeros((S, L, 4), np.float32)
         self.ry = np.zeros((S, L, 2, 4), np.float32)  # 채점자 두 명의 점수 (--rater-bias 일 때)
@@ -76,7 +76,9 @@ class Speakers:
                 w = r["wav_path"]
                 self.emb[i, j] = emb[w]
                 self.x[i, j, :4] = (pred[w] - 3.0) / 1.0
-                self.x[i, j, 4:] = features(float(r["seconds"]), answers[w])
+                self.x[i, j, 4:7] = features(float(r["seconds"]), answers[w])
+                if FLU_DIM:
+                    self.x[i, j, 7:] = FLU[w]
                 self.q[i, j] = int(r["question_no"])
                 self.y[i, j] = [float(r[d]) for d in DIMS]
                 if RATERS is not None:
@@ -111,6 +113,7 @@ class Speakers:
 
 
 RATERS, RATER_IDS = None, {}
+FLU, FLU_DIM = None, 0  # --fluency: 문항별 유창성 특징 (학습 문항 기준으로 표준화)
 
 
 class SpeakerModel(nn.Module):
@@ -122,7 +125,7 @@ class SpeakerModel(nn.Module):
             self.ain = nn.Sequential(nn.Dropout(drop), nn.Linear(aud_dim, d), nn.GELU())
             self.apool = nn.Linear(d, 1)
         self.inp = nn.Sequential(nn.Dropout(drop), nn.Linear(emb_dim, d))
-        self.xin = nn.Linear(7, d)
+        self.xin = nn.Linear(7 + FLU_DIM, d)
         self.qemb = nn.Embedding(20, d)
         self.norm = nn.LayerNorm(d)
         layer = nn.TransformerEncoderLayer(d, 4, d * 2, drop, batch_first=True, norm_first=True)
@@ -222,6 +225,7 @@ def main():
     ap.add_argument("--asr", required=True)
     ap.add_argument("--oof", nargs="+", required=True)
     ap.add_argument("--run", required=True)
+    ap.add_argument("--fluency", help="fluency.py 결과 csv (말한 구간·쉰 구간 특징)")
     ap.add_argument("--oof2", nargs="+", help="두 번째 텍스트 모델의 묶음 run 들")
     ap.add_argument("--epochs", type=int, default=60)
     ap.add_argument("--batch", type=int, default=32)
@@ -256,6 +260,14 @@ def main():
         import pickle
         global RATERS
         RATERS = pickle.load(open(OUT / "raters.pkl", "rb"))
+    if a.fluency:
+        global FLU, FLU_DIM
+        rows = read_csv(a.fluency)
+        cols = [c for c in rows[0] if c != "wav_path"]
+        V = {r["wav_path"]: np.array([float(r[c]) for c in cols], np.float32) for r in rows}
+        T = np.stack([V[r["wav_path"]] for r in parts["train"]])
+        mu, sd = T.mean(0), T.std(0) + 1e-6
+        FLU, FLU_DIM = {w: np.clip((v - mu) / sd, -5, 5) for w, v in V.items()}, len(cols)
     audio = load_frozen(a.frozen, a.max_chunks) if a.frozen else None
     tr, va = Speakers(parts["train"], pred, emb, answers, audio), Speakers(parts["val"], pred, emb, answers, audio)
     cuts = cutoffs(*speaker_means(parts["train"], targets(parts["train"])))
