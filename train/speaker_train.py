@@ -67,6 +67,8 @@ class Speakers:
         self.x = np.zeros((S, L, 7), np.float32)  # 예측 4 + 길이·단어 수·말 빠르기
         self.q = np.zeros((S, L), np.int64)
         self.y = np.zeros((S, L, 4), np.float32)
+        self.ry = np.zeros((S, L, 2, 4), np.float32)  # 채점자 두 명의 점수 (--rater-bias 일 때)
+        self.rid = np.zeros((S, L, 2), np.int64)
         self.mask = np.zeros((S, L), bool)
         self.grade = np.array([GRADES.index(v[0]["grade"]) for v in self.rows])
         for i, v in enumerate(self.rows):
@@ -77,6 +79,10 @@ class Speakers:
                 self.x[i, j, 4:] = features(float(r["seconds"]), answers[w])
                 self.q[i, j] = int(r["question_no"])
                 self.y[i, j] = [float(r[d]) for d in DIMS]
+                if RATERS is not None:
+                    v, a1, a2 = RATERS[os.path.basename(w)[:-4]]
+                    self.ry[i, j] = [[float(v[k][0]) for k in range(4)], [float(v[k][1]) for k in range(4)]]
+                    self.rid[i, j] = [RATER_IDS.setdefault(a1, len(RATER_IDS)), RATER_IDS.setdefault(a2, len(RATER_IDS))]
                 self.mask[i, j] = True
         self.aud = None
         if audio is not None:
@@ -90,6 +96,9 @@ class Speakers:
                     self.aud[i, j, :len(c)], self.amask[i, j, :len(c)] = c, True
         self.base = np.stack([[pred[r["wav_path"]] for r in v] + [np.zeros(4)] * (L - len(v)) for v in self.rows]).astype(np.float32)
 
+    def rater(self, idx):
+        return torch.from_numpy(self.ry[idx]).cuda(), torch.from_numpy(self.rid[idx]).cuda()
+
     def tensors(self, idx):
         f = lambda a: torch.from_numpy(a[idx]).cuda()
         aud = (f(self.aud).float(), f(self.amask)) if self.aud is not None else None
@@ -99,6 +108,9 @@ class Speakers:
         """화자×문항 배열을 rows 순서의 문항 목록으로 편다."""
         rows = [r for v in self.rows for r in v]
         return rows, np.concatenate([out[i, :len(v)] for i, v in enumerate(self.rows)])
+
+
+RATERS, RATER_IDS = None, {}
 
 
 class SpeakerModel(nn.Module):
@@ -162,7 +174,12 @@ def train_one(tr, va, seed, a, cuts):
     torch.manual_seed(seed), np.random.seed(seed)
     model = SpeakerModel(tr.emb.shape[-1], a.dim, a.layers, a.drop, tr.aud.shape[-1] if tr.aud is not None else 0,
                          not a.no_text_emb).cuda()
-    opt = torch.optim.AdamW(model.parameters(), lr=a.lr, weight_decay=0.05)
+    params = list(model.parameters())
+    if a.rater_bias:  # 채점자마다 항목별로 후하거나 짠 정도. 모델은 채점자를 뺀 점수를 배운다
+        bias = nn.Embedding(len(RATER_IDS) + 1, 4).cuda()
+        nn.init.zeros_(bias.weight)
+        params.append(bias.weight)
+    opt = torch.optim.AdamW(params, lr=a.lr, weight_decay=0.05)
     best, state, best_ep = -1, None, 0
     for ep in range(a.epochs):
         model.train()
@@ -176,7 +193,12 @@ def train_one(tr, va, seed, a, cuts):
             else:
                 mask_in = mask
             items, logit = model(emb, x, q, mask_in, base, aud)
-            l_item = ((items - y) ** 2).mean(-1)[mask].mean()
+            if a.rater_bias:
+                ry, rid = tr.rater(perm[i:i + a.batch])
+                b = bias(rid)  # (B, L, 2, 4)
+                l_item = ((items.unsqueeze(2) + b - ry) ** 2).mean((-1, -2))[mask].mean() + a.rater_bias * (b ** 2).mean()
+            else:
+                l_item = ((items - y) ** 2).mean(-1)[mask].mean()
             l_grade = nn.functional.cross_entropy(logit, g)
             loss = l_item + a.grade_w * l_grade
             opt.zero_grad(set_to_none=True)
@@ -200,6 +222,7 @@ def main():
     ap.add_argument("--asr", required=True)
     ap.add_argument("--oof", nargs="+", required=True)
     ap.add_argument("--run", required=True)
+    ap.add_argument("--oof2", nargs="+", help="두 번째 텍스트 모델의 묶음 run 들")
     ap.add_argument("--epochs", type=int, default=60)
     ap.add_argument("--batch", type=int, default=32)
     ap.add_argument("--lr", type=float, default=3e-4)
@@ -212,18 +235,27 @@ def main():
     ap.add_argument("--frozen", help="extract_frozen.py 결과 폴더 (음성 조각 벡터)")
     ap.add_argument("--max-chunks", type=int, default=8, help="문항마다 앞에서부터 쓸 30초 조각 수 (1 = 앞 30초만)")
     ap.add_argument("--no-text-emb", action="store_true", help="텍스트 내부 표현은 빼고 예측값·길이만")
+    ap.add_argument("--rater-bias", type=float, default=0, help="0 보다 크면 채점자별 치우침을 함께 배운다 (값은 치우침 크기 벌점)")
     ap.add_argument("--test", action="store_true", help="test 예측도 저장 (마지막에 한 번만)")
     a = ap.parse_args()
     out = OUT / a.run
     out.mkdir(parents=True, exist_ok=True)
 
     pred, emb = load_oof(a.oof)
+    if a.oof2:  # 다른 텍스트 모델의 묶음: 예측은 평균, 내부 표현은 이어 붙인다
+        p2, e2 = load_oof(a.oof2)
+        pred = {w: (pred[w] + p2[w]) / 2 for w in pred}
+        emb = {w: np.concatenate([emb[w], e2[w]]) for w in emb}
     answers = {r["wav_path"]: r["text"] for r in read_csv(a.asr)}
     parts = collections.defaultdict(list)
     for r in read_csv(a.split):
         if r["wav_path"] in pred:
             parts[r["split"]].append(r)
     print({k: len(v) for k, v in parts.items()}, flush=True)
+    if a.rater_bias:
+        import pickle
+        global RATERS
+        RATERS = pickle.load(open(OUT / "raters.pkl", "rb"))
     audio = load_frozen(a.frozen, a.max_chunks) if a.frozen else None
     tr, va = Speakers(parts["train"], pred, emb, answers, audio), Speakers(parts["val"], pred, emb, answers, audio)
     cuts = cutoffs(*speaker_means(parts["train"], targets(parts["train"])))
