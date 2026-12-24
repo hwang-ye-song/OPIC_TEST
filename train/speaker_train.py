@@ -14,15 +14,16 @@ import numpy as np
 import torch
 from torch import nn
 
-from common import DIMS, OUT, read_csv, report, save_predictions, score_metrics, targets
+from common import keep_awake, DIMS, OUT, read_csv, report, save_predictions, score_metrics, targets
 from rater_agreement import GRADES, cutoffs, speaker_means
 from text_train import features
 
 
 def load_oof(runs):
     """문항별 예측(4)과 내부 표현. 학습 문항은 한 묶음에서, val·test 는 묶음 평균."""
-    pred, emb, n = {}, {}, collections.Counter()
+    pred, emb, n, folds = {}, {}, collections.Counter(), []
     for run in runs:
+        folds.append({})
         z = dict(np.load(OUT / run / "oof.npz"))  # NpzFile 은 열 때마다 다시 읽으므로 한 번에 꺼낸다
         held, P, Em = int(z["held"][0]), z["pred"], z["emb"].astype(np.float32)
         for i, w in enumerate(z["wav_path"]):
@@ -30,14 +31,16 @@ def load_oof(runs):
             p, e = P[i], Em[i]
             if i < held:  # 학습 문항: 그 문항을 본 적 없는 모델의 값
                 pred[w], emb[w], n[w] = p, e, -1
-            elif n[w] >= 0:
+            else:
+                folds[-1][w] = (p, e)
+            if i >= held and n[w] >= 0:
                 pred[w] = pred.get(w, 0) + p
                 emb[w] = emb.get(w, 0) + e
                 n[w] += 1
     for w, k in n.items():
         if k > 0:
             pred[w], emb[w] = pred[w] / k, emb[w] / k
-    return pred, emb
+    return pred, emb, folds
 
 
 def load_frozen(folder, max_chunks):
@@ -184,7 +187,7 @@ def train_one(tr, va, seed, a, cuts):
         params.append(bias.weight)
     opt = torch.optim.AdamW(params, lr=a.lr, weight_decay=0.05)
     best, state, best_ep = -1, None, 0
-    for ep in range(a.epochs):
+    for ep in range(a.fixed_epochs or a.epochs):
         model.train()
         perm = np.random.permutation(len(tr.ids))
         for i in range(0, len(perm), a.batch):
@@ -204,6 +207,12 @@ def train_one(tr, va, seed, a, cuts):
                 l_item = ((items - y) ** 2).mean(-1)[mask].mean()
             l_grade = nn.functional.cross_entropy(logit, g)
             loss = l_item + a.grade_w * l_grade
+            if a.within_w:  # 같은 화자 안에서 문항끼리의 차이(화자 평균을 뺀 값)를 따로 맞힌다
+                mf = mask.unsqueeze(-1).float()
+                cnt = mf.sum(1, keepdim=True).clamp(min=1)
+                di = items - (items * mf).sum(1, keepdim=True) / cnt
+                dy = y - (y * mf).sum(1, keepdim=True) / cnt
+                loss = loss + a.within_w * ((di - dy) ** 2).mean(-1)[mask].mean()
             opt.zero_grad(set_to_none=True)
             loss.backward()
             nn.utils.clip_grad_norm_(model.parameters(), 1.0)
@@ -211,7 +220,7 @@ def train_one(tr, va, seed, a, cuts):
         it, pr = run_model([model], va)
         m, acc, _ = evaluate(va, it, pr, cuts)
         score = m["qwk"] + acc * 0.2  # 문항 점수 위주, 등급도 같이
-        if score > best:
+        if a.fixed_epochs or score > best:
             best, best_ep = score, ep + 1
             state = {k: v.detach().clone() for k, v in model.state_dict().items()}
     model.load_state_dict(state)
@@ -225,7 +234,11 @@ def main():
     ap.add_argument("--asr", required=True)
     ap.add_argument("--oof", nargs="+", required=True)
     ap.add_argument("--run", required=True)
-    ap.add_argument("--fluency", help="fluency.py 결과 csv (말한 구간·쉰 구간 특징)")
+    ap.add_argument("--fluency", nargs="+", help="fluency.py 결과 csv (말한 구간·쉰 구간 특징)")
+    ap.add_argument("--within-w", type=float, default=0, help="화자 안 문항 차이 손실의 가중치")
+    ap.add_argument("--train-val", action="store_true", help="val 화자도 학습에 넣는다 (--fixed-epochs 와 함께, val 점수는 의미 없음)")
+    ap.add_argument("--fixed-epochs", type=int, default=0, help="에폭을 고르지 않고 이만큼 학습한 마지막 모델을 쓴다")
+    ap.add_argument("--fold-eval", action="store_true", help="val·test 를 묶음 모델별로 따로 넣고 출력 평균")
     ap.add_argument("--oof2", nargs="+", help="두 번째 텍스트 모델의 묶음 run 들")
     ap.add_argument("--epochs", type=int, default=60)
     ap.add_argument("--batch", type=int, default=32)
@@ -245,11 +258,23 @@ def main():
     out = OUT / a.run
     out.mkdir(parents=True, exist_ok=True)
 
-    pred, emb = load_oof(a.oof)
+    keep_awake()
+    pred, emb, F1 = load_oof(a.oof)
     if a.oof2:  # 다른 텍스트 모델의 묶음: 예측은 평균, 내부 표현은 이어 붙인다
-        p2, e2 = load_oof(a.oof2)
+        p2, e2, F2 = load_oof(a.oof2)
         pred = {w: (pred[w] + p2[w]) / 2 for w in pred}
         emb = {w: np.concatenate([emb[w], e2[w]]) for w in emb}
+
+    def view(k):
+        """val·test 문항에 묶음 k 모델의 값만 쓴다 (묶음마다 내부 표현의 축이 달라 평균 내면 안 맞는다)."""
+        P, E = dict(pred), dict(emb)
+        for w, (p, e) in F1[k].items():
+            if a.oof2:
+                q, f = F2[k][w]
+                P[w], E[w] = (p + q) / 2, np.concatenate([e, f])
+            else:
+                P[w], E[w] = p, e
+        return P, E
     answers = {r["wav_path"]: r["text"] for r in read_csv(a.asr)}
     parts = collections.defaultdict(list)
     for r in read_csv(a.split):
@@ -262,14 +287,36 @@ def main():
         RATERS = pickle.load(open(OUT / "raters.pkl", "rb"))
     if a.fluency:
         global FLU, FLU_DIM
-        rows = read_csv(a.fluency)
-        cols = [c for c in rows[0] if c != "wav_path"]
-        V = {r["wav_path"]: np.array([float(r[c]) for c in cols], np.float32) for r in rows}
+        V, n = collections.defaultdict(list), 0
+        for path in a.fluency:  # 여러 csv 의 열을 이어 붙인다
+            rows = read_csv(path)
+            cols = [c for c in rows[0] if c != "wav_path"]
+            for r in rows:
+                V[r["wav_path"]] += [float(r[c]) for c in cols]
+            n += len(cols)
+        V = {w: np.array(v, np.float32) for w, v in V.items() if len(v) == n}
         T = np.stack([V[r["wav_path"]] for r in parts["train"]])
         mu, sd = T.mean(0), T.std(0) + 1e-6
-        FLU, FLU_DIM = {w: np.clip((v - mu) / sd, -5, 5) for w, v in V.items()}, len(cols)
+        FLU, FLU_DIM = {w: np.clip((v - mu) / sd, -5, 5) for w, v in V.items()}, n
     audio = load_frozen(a.frozen, a.max_chunks) if a.frozen else None
-    tr, va = Speakers(parts["train"], pred, emb, answers, audio), Speakers(parts["val"], pred, emb, answers, audio)
+    if a.train_val:  # 설정을 정한 뒤 val 화자도 학습에 넣는다. val 문항은 화자마다 묶음 하나의 값을 쓴다
+        import hashlib
+        P, E = dict(pred), dict(emb)
+        views = [view(k) for k in range(len(F1))]
+        for r in parts["val"]:
+            Pk, Ek = views[int(hashlib.md5(r["speaker_id"].encode()).hexdigest(), 16) % len(F1)]
+            P[r["wav_path"]], E[r["wav_path"]] = Pk[r["wav_path"]], Ek[r["wav_path"]]
+        tr = Speakers(parts["train"] + parts["val"], P, E, answers, audio)
+    else:
+        tr = Speakers(parts["train"], pred, emb, answers, audio)
+    va = Speakers(parts["val"], *(view(0) if a.fold_eval else (pred, emb)), answers, audio)
+
+    def run_all(models, split):  # --fold-eval: 묶음마다 따로 넣고 출력을 평균
+        if not a.fold_eval:
+            return run_model(models, va if split == "val" else Speakers(parts[split], pred, emb, answers, audio))
+        outs = [run_model(models, Speakers(parts[split], *view(k), answers, audio)) for k in range(len(F1))]
+        return np.mean([o[0] for o in outs], 0), np.mean([o[1] for o in outs], 0)
+
     cuts = cutoffs(*speaker_means(parts["train"], targets(parts["train"])))
 
     # 기준: 문항 모델 예측만 (oof 평균) 으로 낸 점수와 등급
@@ -285,7 +332,7 @@ def main():
         mm, acc, cut_acc = evaluate(va, it, pr, cuts)
         print(f"seed {s}: 최고 에폭 {ep} | val QWK {mm['qwk']:.3f} MAE {mm['mae']:.3f} | 등급 직접 {acc:.3f} 경계 {cut_acc:.3f}", flush=True)
         models.append(m)
-    it, pr = run_model(models, va)
+    it, pr = run_all(models, "val")
     mm, acc, cut_acc = evaluate(va, it, pr, cuts)
     print(f"== {a.seeds}개 평균: val QWK {mm['qwk']:.3f} MAE {mm['mae']:.3f} | 등급 직접 {acc:.3f} 경계 {cut_acc:.3f}", flush=True)
     rows, flat = va.flat(it)
@@ -295,7 +342,7 @@ def main():
            "baseline_val": {"qwk": m0["qwk"], "mae": m0["mae"]}, "args": vars(a)}
     if a.test:
         te = Speakers(parts["test"], pred, emb, answers, audio)
-        it, pr = run_model(models, te)
+        it, pr = run_all(models, "test")
         mt, acc_t, cut_t = evaluate(te, it, pr, cuts)
         rows, flat = te.flat(it)
         save_predictions(out / "test_predictions.csv", rows, flat)
