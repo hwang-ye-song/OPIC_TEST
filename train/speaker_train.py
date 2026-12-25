@@ -43,6 +43,24 @@ def load_oof(runs):
     return pred, emb, folds
 
 
+def join_oof(groups, rows=None):
+    """여러 문항 모델의 묶음 결과를 하나로: 예측은 평균, 내부 표현은 이어 붙인다.
+    rows(학습 문항)를 주면 평균 대신, 학습 문항의 묶음 예측에서 최소제곱으로 구한 항목별 가중치(합은 1)로 합친다."""
+    G = [load_oof(g) for g in groups if g]
+    mix = lambda P: np.mean(P, 0)
+    if rows:
+        Z = np.stack([[g[0][r["wav_path"]] for g in G] for r in rows])  # (문항, 모델, 4)
+        Y = targets(rows)
+        W = np.stack([np.linalg.lstsq(Z[:, 1:, d] - Z[:, :1, d], Y[:, d] - Z[:, 0, d], rcond=None)[0] for d in range(4)])
+        W = np.c_[1 - W.sum(1), W]
+        print("문항 모델 가중치 (항목 x 모델)\n", W.round(3), flush=True)
+        mix = lambda P: (np.asarray(P).T * W).sum(1).astype(np.float32)
+    cat = lambda v: (mix([p for p, _ in v]), np.concatenate([e for _, e in v]))
+    one = {w: cat([(g[0][w], g[1][w]) for g in G]) for w in G[0][0]}
+    F = [{w: cat([g[2][k][w] for g in G]) for w in G[0][2][k]} for k in range(len(G[0][2]))]
+    return {w: p for w, (p, _) in one.items()}, {w: e for w, (_, e) in one.items()}, F
+
+
 def load_frozen(folder, max_chunks):
     """extract_frozen.py 결과: 문항별 (조각 수, 1280+2304) 배열. 앞에서부터 max_chunks 조각까지."""
     out = {}
@@ -240,6 +258,8 @@ def main():
     ap.add_argument("--fixed-epochs", type=int, default=0, help="에폭을 고르지 않고 이만큼 학습한 마지막 모델을 쓴다")
     ap.add_argument("--fold-eval", action="store_true", help="val·test 를 묶음 모델별로 따로 넣고 출력 평균")
     ap.add_argument("--oof2", nargs="+", help="두 번째 텍스트 모델의 묶음 run 들")
+    ap.add_argument("--oof3", nargs="+", help="세 번째 모델(시험 전체를 읽는 session_train.py)의 묶음 run 들")
+    ap.add_argument("--fit-base", action="store_true", help="문항 모델들의 예측을 평균 대신 학습 문항에서 구한 가중치로 합친다")
     ap.add_argument("--epochs", type=int, default=60)
     ap.add_argument("--batch", type=int, default=32)
     ap.add_argument("--lr", type=float, default=3e-4)
@@ -259,21 +279,13 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
 
     keep_awake()
-    pred, emb, F1 = load_oof(a.oof)
-    if a.oof2:  # 다른 텍스트 모델의 묶음: 예측은 평균, 내부 표현은 이어 붙인다
-        p2, e2, F2 = load_oof(a.oof2)
-        pred = {w: (pred[w] + p2[w]) / 2 for w in pred}
-        emb = {w: np.concatenate([emb[w], e2[w]]) for w in emb}
+    pred, emb, F1 = join_oof([a.oof, a.oof2, a.oof3], [r for r in read_csv(a.split) if r["split"] == "train"] if a.fit_base else None)
 
     def view(k):
         """val·test 문항에 묶음 k 모델의 값만 쓴다 (묶음마다 내부 표현의 축이 달라 평균 내면 안 맞는다)."""
         P, E = dict(pred), dict(emb)
         for w, (p, e) in F1[k].items():
-            if a.oof2:
-                q, f = F2[k][w]
-                P[w], E[w] = (p + q) / 2, np.concatenate([e, f])
-            else:
-                P[w], E[w] = p, e
+            P[w], E[w] = p, e
         return P, E
     answers = {r["wav_path"]: r["text"] for r in read_csv(a.asr)}
     parts = collections.defaultdict(list)
