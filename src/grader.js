@@ -94,6 +94,30 @@ export function isKeyProblem(status, message = '') {
   return status === 400 && /api[_ ]?key|credit|billing/i.test(message);
 }
 
+// Gemini가 붐빌 때는 답 없이 몇 분씩 붙잡기도 해서 기다리는 시간을 정해 둔다.
+// 자동으로 다시 부르지는 않는다: 무료 등급은 하루 20회(시험 한 번에 17회)뿐이고, 실패한 요청도 횟수에 들어간다.
+const TIMEOUT_MS = 90_000;
+async function fetchGemini(url, init) {
+  try {
+    return await fetch(url, { ...init, signal: AbortSignal.timeout(TIMEOUT_MS) });
+  } catch (e) {
+    const err = new Error(e.name === 'TimeoutError' ? 'Gemini가 90초 안에 답하지 않았습니다.' : `Gemini에 연결하지 못했습니다 (${e.message}).`);
+    err.status = 502;
+    throw err;
+  }
+}
+
+/** 화면에 보여 줄 오류 설명. 자주 만나는 두 경우만 쉬운 말로 바꾼다. */
+export function friendlyError(e) {
+  if (e.httpStatus === 429) {
+    return /per day/i.test(e.message)
+      ? '오늘 쓸 수 있는 Gemini 무료 횟수를 다 썼습니다. 한도가 풀린 뒤 다시 채점해 주세요.'
+      : 'Gemini 요청이 너무 잦습니다. 1분쯤 뒤에 다시 채점해 주세요.';
+  }
+  if (e.httpStatus === 503) return 'Gemini 서버가 붐벼 채점하지 못했습니다. 잠시 뒤 다시 채점해 주세요.';
+  return e.message;
+}
+
 let activeKey = 0; // 마지막으로 성공한 키부터 다시 쓴다
 
 export async function callGemini({ system, parts, schema, model: modelOverride }) {
@@ -118,7 +142,7 @@ export async function callGemini({ system, parts, schema, model: modelOverride }
   let data;
   for (let tried = 0; tried < keys.length; tried++) {
     const idx = (activeKey + tried) % keys.length;
-    res = await fetch(`${API_BASE}/${encodeURIComponent(model)}:generateContent`, {
+    res = await fetchGemini(`${API_BASE}/${encodeURIComponent(model)}:generateContent`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'x-goog-api-key': keys[idx] },
       body,

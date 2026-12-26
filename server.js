@@ -2,7 +2,7 @@ import express from 'express';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { LEVELS, SURVEY, SURVEY_MIN_MULTI, SELF_ASSESSMENT, SAMPLE_QUESTION, bankInfo, buildExam } from './src/questions.js';
-import { apiKeys, coachExam, gradeAnswer, summarizeExam } from './src/grader.js';
+import { apiKeys, coachExam, friendlyError, gradeAnswer, summarizeExam } from './src/grader.js';
 import { LOCAL_DIMS, localAvailable, localScorerUrl, scoreLocal, summarizeLocal } from './src/localScorer.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -48,7 +48,7 @@ app.post('/api/grade', async (req, res) => {
     res.json({ result });
   } catch (e) {
     console.error('[grade]', e.message);
-    res.status(e.status || 500).json({ error: e.message });
+    res.status(e.status || 500).json({ error: friendlyError(e) });
   }
 });
 
@@ -59,7 +59,7 @@ app.post('/api/summary', async (req, res) => {
     res.json({ summary: await summarizeExam({ items, targetLevel, selfLevel, adjust }) });
   } catch (e) {
     console.error('[summary]', e.message);
-    res.status(e.status || 500).json({ error: e.message });
+    res.status(e.status || 500).json({ error: friendlyError(e) });
   }
 });
 
@@ -71,7 +71,7 @@ app.post('/api/coach', async (req, res) => {
     res.json({ coach: await coachExam({ items, level, targetLevel }) });
   } catch (e) {
     console.error('[coach]', e.message);
-    res.status(e.status || 500).json({ error: e.message });
+    res.status(e.status || 500).json({ error: friendlyError(e) });
   }
 });
 

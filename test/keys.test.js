@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { apiKeys, isKeyProblem, callGemini } from '../src/grader.js';
+import { apiKeys, isKeyProblem, callGemini, friendlyError } from '../src/grader.js';
 
 test('키 목록: 쉼표 구분, 중복 제거, GEMINI_API_KEY 도 포함', () => {
   assert.deepEqual(apiKeys({ GEMINI_API_KEYS: 'a, b,,a', GEMINI_API_KEY: 'c' }), ['a', 'b', 'c']);
@@ -50,4 +50,11 @@ test('크레딧 소진 키는 건너뛰고 다음 키로, 이후엔 그 키부�
     console.warn = saved.warn;
     if (saved.keys === undefined) delete process.env.GEMINI_API_KEYS; else process.env.GEMINI_API_KEYS = saved.keys;
   }
+});
+
+test('오류 설명: 하루 한도, 분당 한도, 붐빔은 쉬운 말로, 나머지는 그대로', () => {
+  assert.match(friendlyError({ httpStatus: 429, message: 'Generate content requests per day limit exceeded' }), /오늘/);
+  assert.match(friendlyError({ httpStatus: 429, message: 'requests per minute' }), /1분/);
+  assert.match(friendlyError({ httpStatus: 503, message: 'high demand' }), /붐벼/);
+  assert.equal(friendlyError({ message: '그대로' }), '그대로');
 });

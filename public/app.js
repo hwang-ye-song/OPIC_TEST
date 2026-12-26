@@ -62,23 +62,28 @@ function pickVoice() {
 window.speechSynthesis?.addEventListener?.('voiceschanged', pickVoice);
 pickVoice();
 
+/** 영어로 읽어 준다. 소리가 나지 않은 것 같으면(영어 음성이 없거나 곧바로 끝남) false. */
 function speak(text) {
   return new Promise((resolve) => {
     const avatar = $('#avatar');
+    const startedAt = performance.now();
+    let started = false;
+    const words = text.split(/\s+/).length;
     avatar.classList.add('speaking');
     const done = () => {
       clearTimeout(safety);
       avatar.classList.remove('speaking');
-      resolve();
+      resolve(started && performance.now() - startedAt > words * 80);
     };
     // speechSynthesis가 끝 이벤트를 안 주는 브라우저를 위한 안전장치
-    const safety = setTimeout(done, text.split(/\s+/).length * 450 + 2500);
-    if (!window.speechSynthesis) return;
+    const safety = setTimeout(done, words * 450 + 2500);
+    if (!window.speechSynthesis) return void done();
     speechSynthesis.cancel();
     const u = new SpeechSynthesisUtterance(text);
     u.lang = 'en-US';
     u.rate = 0.95;
     if (voice) u.voice = voice;
+    u.onstart = () => (started = true);
     u.onend = done;
     u.onerror = done;
     speechSynthesis.speak(u);
@@ -567,8 +572,13 @@ function runQuestion(q, { sample = false }) {
       playBtn.disabled = true;
       replayBtn.disabled = true;
       setStatus('질문을 재생하는 중…');
-      await speak(q.text);
+      const heard = await speak(q.text);
       if (phase !== 'playing') return;
+      if (!heard) {
+        // 질문을 못 들은 채 녹음이 시작되지 않도록 글로 보여 준다
+        $('#qText').hidden = false;
+        $('#examError').textContent = '이 브라우저에서 영어 음성을 재생하지 못해 질문을 글로 보여 드립니다. Chrome이나 Edge로 열면 음성으로 들을 수 있습니다.';
+      }
       openWindow();
     };
 
@@ -692,8 +702,23 @@ function startGrading(entry) {
   entry.promise = Promise.all(jobs);
 }
 
+// 브라우저는 한 서버에 동시에 6개까지만 요청한다. Gemini가 느릴 때 학습 모델 채점까지 막히지 않게 4개로 줄인다.
+const MAX_GRADING = 4;
+let grading = 0;
+const gradingQueue = [];
+async function takeGradingSlot() {
+  if (grading >= MAX_GRADING) await new Promise((r) => gradingQueue.push(r)); // 끝난 요청이 자리를 넘겨준다
+  else grading++;
+}
+function freeGradingSlot() {
+  const next = gradingQueue.shift();
+  if (next) next();
+  else grading--;
+}
+
 async function gradeEntry(entry) {
   entry.error = null;
+  await takeGradingSlot();
   try {
     const audioBase64 = await blobToBase64(entry.blob);
     const { result } = await api('/api/grade', {
@@ -706,6 +731,8 @@ async function gradeEntry(entry) {
     entry.result = result;
   } catch (e) {
     entry.error = e.message;
+  } finally {
+    freeGradingSlot();
   }
 }
 
