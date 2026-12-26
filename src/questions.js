@@ -2,157 +2,13 @@
 // 실제 OPIc 문항을 그대로 옮긴 것이 아니라, 공개된 시험 구성(자기소개 → 서베이 주제 콤보 →
 // 돌발 주제 → 롤플레이 → 어드밴스)을 따라 새로 작성한 사설 문항입니다.
 
-// 서베이에서 고를 수 있는 주제. 각 주제마다 3문항 콤보(묘사 → 루틴/습관 → 과거 경험).
-export const SURVEY_TOPICS = {
-  movies: {
-    label: '영화 보기',
-    questions: [
-      'You indicated in the survey that you like to watch movies. What kinds of movies do you like to watch? Who is your favorite actor or actress, and why do you like that person?',
-      'Tell me about what you usually do when you go to the movies. Where do you go, who do you go with, and what do you do before and after the movie?',
-      'Tell me about a memorable movie you saw recently or a long time ago. What was the movie about, who did you see it with, and why was it so memorable?',
-    ],
-  },
-  music: {
-    label: '음악 감상',
-    questions: [
-      'You indicated that you enjoy listening to music. What kind of music do you like? Who are your favorite singers or composers?',
-      'When and where do you usually listen to music? What devices do you use? Describe your typical routine of listening to music.',
-      'Think about how your taste in music has changed over the years. What kind of music did you like when you were younger, and how is it different from now?',
-    ],
-  },
-  park: {
-    label: '공원 가기',
-    questions: [
-      'You said that you go to the park. Describe your favorite park. Where is it, what does it look like, and what can people do there?',
-      'What do you usually do when you go to the park? Who do you go with and how often do you go? Tell me about a typical visit.',
-      'Tell me about a special or unexpected experience you had at a park. When was it, what happened, and why do you still remember it?',
-    ],
-  },
-  jogging: {
-    label: '조깅 / 걷기',
-    questions: [
-      'You indicated that you go jogging or walking. Where do you usually go jogging or walking? Describe the place in detail.',
-      'Tell me about your jogging or walking routine. When do you go, how long do you exercise, and what do you do before and after?',
-      'Tell me about how you first started jogging or walking. Why did you start, and how has it changed your life since then?',
-    ],
-  },
-  cafe: {
-    label: '카페 가기',
-    questions: [
-      'You indicated that you like going to cafes. Describe a cafe you often go to. What does it look like and what makes it special?',
-      'What do you usually do at a cafe? What do you order, who do you go with, and how long do you usually stay?',
-      'Tell me about a memorable experience you had at a cafe. What happened, who were you with, and how did you feel?',
-    ],
-  },
-  domestic_travel: {
-    label: '국내 여행',
-    questions: [
-      'You indicated that you like to travel within your country. Where do you like to go, and why do you like those places?',
-      'Tell me about how you usually prepare for a trip. What do you do before you leave, and what do you pack?',
-      'Tell me about the most memorable domestic trip you have taken. Where did you go, who did you go with, and what happened during the trip?',
-    ],
-  },
-  home_vacation: {
-    label: '집에서 보내는 휴가',
-    questions: [
-      'You said that you spend your vacations at home. What do you usually do at home during your vacation?',
-      'Who do you like to spend time with when you are on vacation at home? What do you do together?',
-      'Tell me about a memorable vacation you spent at home. What did you do, and why was it special?',
-    ],
-  },
-  cooking: {
-    label: '요리하기',
-    questions: [
-      'You indicated that you enjoy cooking. What kinds of dishes do you like to cook? Tell me about your favorite dish to make.',
-      'Describe the process of making one of your favorite dishes, step by step, from shopping for ingredients to serving it.',
-      'Tell me about a time when something went wrong while you were cooking. What happened and how did you handle it?',
-    ],
-  },
-  home: {
-    label: '집 / 거주지',
-    questions: [
-      'I would like to know where you live. Describe your home to me. What does it look like, and how many rooms does it have? Which room do you like the most?',
-      'What do you usually do at home on weekdays and on weekends? Describe your typical day at home from morning to night.',
-      'Tell me about any changes that have happened to your home since you first moved in. What was it like before, and what has changed?',
-    ],
-  },
-  overseas_travel: {
-    label: '해외 여행',
-    questions: [
-      'You indicated that you like to travel abroad. Which countries or cities have you visited? Describe one of those places in detail.',
-      'What do you usually do when you travel overseas? Tell me about the kinds of things you like to do and see in other countries.',
-      'Tell me about a memorable or unexpected thing that happened during one of your trips abroad. What happened and how did you deal with it?',
-    ],
-  },
-  shopping: {
-    label: '쇼핑하기',
-    questions: [
-      'You said that you like shopping. Where do you usually go shopping? Describe the store or shopping area you like the most.',
-      'Tell me about your shopping habits. When do you go shopping, who do you go with, and what do you usually buy?',
-      'Tell me about a memorable shopping experience. Maybe you found a great deal, or something went wrong. Describe what happened.',
-    ],
-  },
-};
+import { SURVEY_TOPICS, UNEXPECTED_TOPICS, ROLEPLAYS, ADVANCED } from './bank.js';
+import { loadExtraBank, mergeBank } from './extraBank.js';
 
-// 서베이에서 고르지 않아도 출제되는 돌발 주제.
-export const UNEXPECTED_TOPICS = [
-  {
-    label: '재활용',
-    questions: [
-      'I would like to know about recycling in your country. How do people recycle, and what kinds of items do they separate?',
-      'Tell me about how you recycle at home. What is the process, and how often do you take out the recyclables?',
-      'Have you ever had a problem related to recycling? Tell me what happened and how you dealt with it.',
-    ],
-  },
-  {
-    label: '은행',
-    questions: [
-      'Describe a bank you usually go to. Where is it, and what does it look like inside?',
-      'What do you usually do when you visit a bank? Describe the steps from the moment you walk in.',
-      'Tell me about a memorable experience you had at a bank. What happened, and how was it resolved?',
-    ],
-  },
-  {
-    label: '날씨 / 계절',
-    questions: [
-      'Describe the weather and seasons in your country. Which season do you like the most, and why?',
-      'How has the weather in your country changed compared to when you were a child?',
-      'Tell me about a time when the weather affected your plans. What happened and what did you do?',
-    ],
-  },
-];
-
-// 롤플레이 세트: 11번 질문하기, 12번 문제 해결, 13번 관련 경험.
-export const ROLEPLAYS = [
-  {
-    label: '콘서트 예매',
-    questions: [
-      'I would like to give you a situation and ask you to act it out. You want to buy tickets for a concert. Call the ticket office and ask three or four questions to get the information you need.',
-      'I am sorry, but there is a problem I need you to resolve. When you arrive at the concert hall, you find out that the tickets you bought are for the wrong date. Call the ticket office, explain the situation, and suggest two or three alternatives to solve the problem.',
-      'That is the end of the situation. Have you ever had a problem when making a reservation or buying tickets? Tell me what happened in detail and how you solved it.',
-    ],
-  },
-  {
-    label: '호텔 예약',
-    questions: [
-      'I would like you to act out a situation. You are planning to stay at a hotel. Call the hotel and ask three or four questions about the room and the facilities.',
-      'I am sorry, but there is a problem. When you check in, the hotel says there is no record of your reservation. Explain the situation to the receptionist and offer two or three alternatives.',
-      'That is the end of the situation. Have you ever had an unexpected problem while staying somewhere during a trip? Tell me what happened and how it turned out.',
-    ],
-  },
-];
-
-// 어드밴스 문항: 14번 비교/변화, 15번 사회적 이슈.
-export const ADVANCED = [
-  [
-    'Compare the way people use technology today with the way they used it five or ten years ago. What are the biggest changes, and how have they affected daily life?',
-    'Some people are worried about how much time young people spend on their smartphones. What concerns do people have about this issue, and what do you think should be done about it?',
-  ],
-  [
-    'Talk about how housing in your country has changed over the years. How are homes today different from homes in the past?',
-    'What are some issues or concerns that people in your country have about housing these days? Explain in detail.',
-  ],
-];
+const BANK = { topics: SURVEY_TOPICS, unexpected: UNEXPECTED_TOPICS, roleplays: ROLEPLAYS, advanced: ADVANCED };
+// 저장소에 없는 개인용 문항(local/extra-bank.json)이 있으면 같이 출제한다.
+const bank = mergeBank(BANK, loadExtraBank());
+export const bankInfo = { extra: bank.extraCount };
 
 export const SELF_INTRO = "Let's start the interview now. Tell me a little bit about yourself.";
 export const SAMPLE_QUESTION = 'This is a sample question. Please tell me what you did yesterday.';
@@ -160,16 +16,16 @@ export const SAMPLE_QUESTION = 'This is a sample question. Please tell me what y
 export const LEVELS = ['NL', 'NM', 'NH', 'IL', 'IM1', 'IM2', 'IM3', 'IH', 'AL'];
 
 // ----- Background Survey (실제 시험의 4개 파트 구성을 따름. 문구는 새로 작성) -----
-// bank: 이 항목을 고르면 해당 문제 은행에서 콤보 문항이 나올 수 있음 (null이면 아직 문항 없음)
+// bank: 이 항목을 고르면 해당 문제 은행에서 콤보 문항이 나올 수 있음 (null이면 출제 주제가 아닌 항목)
 export const SURVEY = [
   {
     id: 'job',
     title: 'Part 1. 현재 어떤 일을 하고 계신가요?',
     type: 'single',
     options: [
-      { key: 'job_company', label: '사업 / 회사' },
-      { key: 'job_home', label: '재택근무 / 재택사업' },
-      { key: 'job_teacher', label: '교사 / 교육자' },
+      { key: 'job_company', label: '사업 / 회사', bank: 'work' },
+      { key: 'job_home', label: '재택근무 / 재택사업', bank: 'work' },
+      { key: 'job_teacher', label: '교사 / 교육자', bank: 'work' },
       { key: 'job_none', label: '일 경험 없음' },
     ],
   },
@@ -178,7 +34,7 @@ export const SURVEY = [
     title: 'Part 2. 현재 학생이신가요?',
     type: 'single',
     options: [
-      { key: 'student_yes', label: '예' },
+      { key: 'student_yes', label: '예', bank: 'school' },
       { key: 'student_no', label: '아니요' },
     ],
   },
@@ -200,16 +56,22 @@ export const SURVEY = [
     type: 'multi',
     options: [
       { key: 'movies', label: '영화 보기', bank: 'movies' },
+      { key: 'performance', label: '공연 보기', bank: 'performance' },
+      { key: 'concert', label: '콘서트 보기', bank: 'concert' },
+      { key: 'museum', label: '박물관 가기', bank: 'museum' },
       { key: 'park', label: '공원 가기', bank: 'park' },
+      { key: 'camping', label: '캠핑하기', bank: 'camping' },
+      { key: 'beach', label: '해변 가기', bank: 'beach' },
+      { key: 'sports_watch', label: '스포츠 관람', bank: 'sports_watch' },
+      { key: 'home_improvement', label: '주거 개선', bank: 'home_improvement' },
       { key: 'cafe', label: '카페 / 커피전문점 가기', bank: 'cafe' },
+      { key: 'games', label: '게임하기', bank: 'games' },
+      { key: 'sns', label: 'SNS에 글 올리기', bank: 'sns' },
+      { key: 'tv', label: 'TV / 리얼리티쇼 시청', bank: 'tv' },
+      { key: 'news', label: '뉴스 보기 / 듣기', bank: 'news' },
       { key: 'shopping', label: '쇼핑하기', bank: 'shopping' },
-      { key: 'concert', label: '콘서트 보기', bank: null },
-      { key: 'museum', label: '박물관 가기', bank: null },
-      { key: 'camping', label: '캠핑하기', bank: null },
-      { key: 'beach', label: '해변 가기', bank: null },
-      { key: 'sports_watch', label: '스포츠 관람', bank: null },
-      { key: 'tv', label: 'TV / 리얼리티쇼 시청', bank: null },
-      { key: 'games', label: '게임하기', bank: null },
+      { key: 'drive', label: '드라이브하기', bank: 'drive' },
+      { key: 'volunteer', label: '자원봉사하기', bank: 'volunteer' },
     ],
   },
   {
@@ -218,12 +80,15 @@ export const SURVEY = [
     type: 'multi',
     options: [
       { key: 'music', label: '음악 감상하기', bank: 'music' },
+      { key: 'instrument', label: '악기 연주하기', bank: 'instrument' },
+      { key: 'singing', label: '혼자 노래 부르기', bank: 'singing' },
+      { key: 'writing', label: '글쓰기', bank: 'writing' },
+      { key: 'drawing', label: '그림 그리기', bank: 'drawing' },
+      { key: 'photo', label: '사진 촬영하기', bank: 'photo' },
+      { key: 'stocks', label: '주식 투자하기', bank: 'stocks' },
+      { key: 'reading', label: '독서', bank: 'reading' },
       { key: 'cooking', label: '요리하기', bank: 'cooking' },
-      { key: 'instrument', label: '악기 연주하기', bank: null },
-      { key: 'singing', label: '혼자 노래 부르기', bank: null },
-      { key: 'reading', label: '독서', bank: null },
-      { key: 'pets', label: '애완동물 기르기', bank: null },
-      { key: 'drawing', label: '그림 그리기', bank: null },
+      { key: 'pets', label: '애완동물 기르기', bank: 'pets' },
     ],
   },
   {
@@ -233,10 +98,13 @@ export const SURVEY = [
     options: [
       { key: 'jogging', label: '조깅', bank: 'jogging' },
       { key: 'walking', label: '걷기', bank: 'jogging' },
-      { key: 'yoga', label: '요가', bank: null },
-      { key: 'gym', label: '헬스', bank: null },
-      { key: 'swimming', label: '수영', bank: null },
-      { key: 'cycling', label: '자전거', bank: null },
+      { key: 'hiking', label: '하이킹 / 트레킹', bank: 'hiking' },
+      { key: 'yoga', label: '요가', bank: 'yoga' },
+      { key: 'gym', label: '헬스', bank: 'gym' },
+      { key: 'swimming', label: '수영', bank: 'swimming' },
+      { key: 'cycling', label: '자전거', bank: 'cycling' },
+      { key: 'ball_sports', label: '축구 / 농구 / 야구', bank: 'ball_sports' },
+      { key: 'racket_sports', label: '배드민턴 / 테니스 / 탁구', bank: 'racket_sports' },
       { key: 'no_sports', label: '운동을 전혀 하지 않음', bank: null },
     ],
   },
@@ -248,8 +116,8 @@ export const SURVEY = [
       { key: 'home_vacation', label: '집에서 보내는 휴가', bank: 'home_vacation' },
       { key: 'domestic_travel', label: '국내 여행', bank: 'domestic_travel' },
       { key: 'overseas_travel', label: '해외 여행', bank: 'overseas_travel' },
-      { key: 'domestic_trip', label: '국내 출장', bank: null },
-      { key: 'overseas_trip', label: '해외 출장', bank: null },
+      { key: 'domestic_trip', label: '국내 출장', bank: 'domestic_trip' },
+      { key: 'overseas_trip', label: '해외 출장', bank: 'overseas_trip' },
     ],
   },
 ];
@@ -312,50 +180,51 @@ export function effectiveDifficulty(selfLevel = 4, adjust = 0) {
   return Math.min(6, Math.max(1, Number(selfLevel || 4) + Number(adjust || 0)));
 }
 
-const combo = (bankKey, topicLabel) =>
-  SURVEY_TOPICS[bankKey].questions.map((text, i) => ({
-    text,
-    type: [TYPE.describe, TYPE.routine, TYPE.past][i],
-    topic: topicLabel ?? SURVEY_TOPICS[bankKey].label,
-  }));
+const TRIO = [TYPE.describe, TYPE.routine, TYPE.past];
+const trio = (questions, topic) => questions.map((text, i) => ({ text, type: TRIO[i], topic }));
+
+/** 수험자가 고른 주제에 맞는 세트에서 뽑고, 없으면 주제 제한이 없는 세트에서 뽑는다. */
+export function pickForBanks(sets, banks, rand) {
+  const matched = sets.filter((s) => s.banks.some((b) => banks.includes(b)));
+  return pick(matched.length ? matched : sets.filter((s) => !s.banks.length), rand);
+}
 
 /**
  * 15문항 시험지를 만든다. 같은 seed면 1차(1~7번)는 재조정 값과 상관없이 항상 같다.
  *  1차: 1 자기소개 / 2-4 서베이 주제 A / 5-7 서베이 주제 B
  *  난이도 재조정
  *  2차: 8-10 돌발(난이도 낮으면 서베이 주제 C) / 11-13 롤플레이 / 14-15 어드밴스(난이도 낮으면 쉬운 묘사)
+ *  롤플레이와 어드밴스도 서베이에서 고른 주제와 이어지는 세트에서 나온다.
  */
 export function buildExam({ survey = [], selfLevel = 4, adjust = 0, seed = Date.now() } = {}) {
   const rand = seeded(seed);
   const banks = shuffle(banksFromSurvey(survey), rand);
   // 1차에 쓸 두 주제 (서베이 주제가 부족하면 은행 전체에서 보충)
-  const allBanks = shuffle(Object.keys(SURVEY_TOPICS), rand);
+  const allBanks = shuffle(Object.keys(bank.topics), rand);
   const pool = [...banks, ...allBanks.filter((b) => !banks.includes(b))];
-  const [a, b, c] = pool;
+  const [a, b, c] = pool.slice(0, 3).map((key) => trio(pick(bank.topics[key].sets, rand), bank.topics[key].label));
 
-  const items = [{ text: SELF_INTRO, type: TYPE.intro, topic: '자기소개' }, ...combo(a), ...combo(b)];
+  const items = [{ text: SELF_INTRO, type: TYPE.intro, topic: '자기소개' }, ...a, ...b];
 
   // 1차 이후로 rand 소비 순서를 고정하기 위해 2차 재료를 먼저 다 뽑아 둔다.
-  const unexpected = pick(UNEXPECTED_TOPICS, rand);
-  const rp = pick(ROLEPLAYS, rand);
-  const adv = pick(ADVANCED, rand);
-  const easyPairSrc = pick(UNEXPECTED_TOPICS.filter((u) => u !== unexpected), rand);
+  const chosen = banks.filter((x) => x !== 'home');
+  const unexpected = pick(bank.unexpected, rand);
+  const rp = pickForBanks(bank.roleplays, chosen, rand);
+  const adv = pickForBanks(bank.advanced, chosen, rand);
+  const easyPairSrc = pick(bank.unexpected.filter((u) => u.label !== unexpected.label), rand);
 
   const d = effectiveDifficulty(selfLevel, adjust);
 
-  if (d <= 2) items.push(...combo(c));
-  else
-    unexpected.questions.forEach((text, i) =>
-      items.push({ text, type: [TYPE.describe, TYPE.routine, TYPE.past][i], topic: `돌발: ${unexpected.label}` }),
-    );
+  if (d <= 2) items.push(...c);
+  else items.push(...trio(unexpected.questions, `돌발: ${unexpected.label}`));
 
   [TYPE.rp_ask, TYPE.rp_solve, TYPE.rp_exp].forEach((type, i) =>
     items.push({ text: rp.questions[i], type, topic: `롤플레이: ${rp.label}` }),
   );
 
   if (d >= 4) {
-    items.push({ text: adv[0], type: TYPE.compare, topic: '어드밴스' });
-    items.push({ text: adv[1], type: TYPE.issue, topic: '어드밴스' });
+    items.push({ text: adv.questions[0], type: TYPE.compare, topic: `어드밴스: ${adv.label}` });
+    items.push({ text: adv.questions[1], type: TYPE.issue, topic: `어드밴스: ${adv.label}` });
   } else {
     items.push({ text: easyPairSrc.questions[0], type: TYPE.describe, topic: `돌발: ${easyPairSrc.label}` });
     items.push({ text: easyPairSrc.questions[1], type: TYPE.routine, topic: `돌발: ${easyPairSrc.label}` });
