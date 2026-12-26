@@ -76,7 +76,9 @@ $py = "..\.venv-train\Scripts\python.exe"; $data = "D:\Desktop\OPIC\정리"
 - 사람이 받아쓴 글 대신 Whisper 글을 넣어도 합친 점수는 같았습니다 (0.772).
 - 실행 순서: `transcribe.py`(전체 약 5시간 40분) → `text_train.py --asr` → `evaluate.py --set val/test` → `fuse.py`.
 
-## 다음 학습: 시험 전체를 한 번에 읽는 모델 (아직 학습 전)
+## 시험 전체를 한 번에 읽는 모델 (1·3단계 완료, 채택하지 않음)
+
+화자 단위 모델과 합치면 val QWK 가 ModernBERT +0.001, Qwen3 +0.003 이었지만 test 는 0.778 → 0.777 로 오르지 않아 화자 단위 모델을 그대로 씁니다. 2·4단계는 돌리지 않았습니다.
 
 한 사람의 질문 15개, 답변 15개, 답변 음성을 한 번에 읽고 서로 비교하면서 채점합니다 (`session_train.py`).
 
