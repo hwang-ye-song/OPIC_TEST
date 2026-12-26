@@ -24,6 +24,14 @@ CH = 30 * SR
 LAYERS = (4, 8, 12)
 
 
+def split_chunks(x):
+    x = (x - x.mean()) / np.sqrt(x.var() + 1e-7)
+    chunks = [x[s:s + CH] for s in range(0, max(len(x), 1), CH)]
+    if len(chunks) > 1 and len(chunks[-1]) < 2 * SR:
+        chunks = chunks[:-1]
+    return chunks
+
+
 class Whole(Dataset):
     def __init__(self, paths):
         self.paths = paths
@@ -35,15 +43,13 @@ class Whole(Dataset):
         x, sr = sf.read(self.paths[i], dtype="float32")
         if x.ndim > 1:
             x = x.mean(1)
-        x = (x - x.mean()) / np.sqrt(x.var() + 1e-7)
-        chunks = [x[s:s + CH] for s in range(0, max(len(x), 1), CH)]
-        if len(chunks) > 1 and len(chunks[-1]) < 2 * SR:
-            chunks = chunks[:-1]
-        return i, chunks
+        return i, split_chunks(x)
 
 
 @torch.no_grad()
-def encode(chunks, wh, mel, wl):
+def encode(chunks, wh, mel, wl, full=False):
+    """full: WavLM 에 항상 30초로 채워 넣는다. 뽑을 때는 거의 모든 묶음에 30초 조각이 있어 30초로 채워졌으므로,
+    답변 하나씩 처리하는 serve.py 는 이렇게 해야 같은 값이 나온다 (group norm 이 채운 구간까지 본다)."""
     lens = torch.tensor([len(c) for c in chunks])
     x = torch.zeros(len(chunks), CH)
     for j, c in enumerate(chunks):
@@ -57,7 +63,7 @@ def encode(chunks, wh, mel, wl):
         m = (torch.arange(h.shape[1], device=h.device)[None] < n[:, None]).unsqueeze(-1).float()
         a = (h * m).sum(1) / m.sum(1)
     # WavLM: 실제 길이만큼만 (채운 0 은 넣지 않으려고 길이별로 묶음 안에서 마스크)
-    L = int(lens.max())
+    L = CH if full else int(lens.max())
     with torch.autocast("cuda", dtype=torch.float16):
         hs = wl(x[:, :L], output_hidden_states=True).hidden_states
     f = wl._get_feat_extract_output_lengths(lens).clamp(1).cuda()

@@ -53,12 +53,12 @@ export async function localAvailable(opts = {}) {
   }
 }
 
-// 브라우저가 보낸 16kHz WAV(base64)와 질문으로 문항 점수를 받는다.
+// 브라우저가 보낸 16kHz WAV(base64)와 질문으로 문항 점수를 받는다. 문항 번호(1~15)도 모델이 참고한다.
 export function scoreLocal({ question, wavBase64 }, opts) {
-  return callLocal('/score', { question: question?.text ?? '', wav: wavBase64 }, opts);
+  return callLocal('/score', { id: question?.id, question: question?.text ?? '', wav: wavBase64 }, opts);
 }
 
-// 시험 전체 답변의 원점수로 다시 합친 문항 점수와 등급을 받는다.
+// 시험 전체 답변을 함께 읽고 낸 문항 점수와 등급을 받는다.
 export async function summarizeLocal(items, opts) {
   const out = await callLocal('/summary', { items: items.map((i) => ({ id: i.id, raw: i.raw })) }, opts);
   return { ...out, opic: HUB_TO_OPIC[out.grade?.label] ?? null };

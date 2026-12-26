@@ -155,8 +155,9 @@ class SpeakerModel(nn.Module):
         self.grade = nn.Sequential(nn.Linear(d, d), nn.GELU(), nn.Dropout(drop), nn.Linear(d, len(GRADES)))
         nn.init.zeros_(self.item.weight), nn.init.zeros_(self.item.bias)  # 처음엔 문항 모델 예측 그대로
 
-    def forward(self, emb, x, q, mask, base, aud=None):
-        h = self.xin(x) + self.qemb(q)
+    def item_vec(self, emb, x, aud=None):
+        """답변 하나만 보고 만드는 벡터. 문항 번호와 다른 답변은 read 에서 본다 (serve.py 가 문항마다 저장해 둔다)."""
+        h = self.xin(x)
         if self.use_text:
             h = h + self.inp(emb)
         if aud is not None:
@@ -164,7 +165,13 @@ class SpeakerModel(nn.Module):
             a = self.ain(self.anorm(a))
             w = self.apool(a).squeeze(-1).masked_fill(~am, -1e4).softmax(-1)
             h = h + (w.unsqueeze(-1) * a).sum(-2)
-        h = self.norm(h)
+        return h
+
+    def forward(self, emb, x, q, mask, base, aud=None):
+        return self.read(self.item_vec(emb, x, aud), q, mask, base)
+
+    def read(self, h, q, mask, base):
+        h = self.norm(h + self.qemb(q))
         h = self.enc(h, src_key_padding_mask=~mask)
         items = base + self.item(h)  # 문항 모델 예측을 다른 답변을 보고 고친다
         m = (mask & (q != 1)).unsqueeze(-1).float()  # 등급은 1번 자기소개를 빼고

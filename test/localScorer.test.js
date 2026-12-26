@@ -24,9 +24,9 @@ test('채점 요청: 질문 글과 WAV를 넘기고, 400 오류 메시지는 그
     sent = { url, body: JSON.parse(init.body) };
     return new Response(JSON.stringify({ scores: { Delivery: 3 } }), { status: 200 });
   };
-  const out = await scoreLocal({ question: { text: 'Tell me about your house.' }, wavBase64: 'UklGRg==' }, { fetchImpl });
+  const out = await scoreLocal({ question: { id: 3, text: 'Tell me about your house.' }, wavBase64: 'UklGRg==' }, { fetchImpl });
   assert.equal(sent.url, 'http://127.0.0.1:8765/score');
-  assert.deepEqual(sent.body, { question: 'Tell me about your house.', wav: 'UklGRg==' });
+  assert.deepEqual(sent.body, { id: 3, question: 'Tell me about your house.', wav: 'UklGRg==' });
   assert.equal(out.scores.Delivery, 3);
   await assert.rejects(scoreLocal({ question: { text: 'q' }, wavBase64: 'x' }, { fetchImpl: reply(400, { error: '녹음이 0.5초보다 짧아요.' }) }),
     (e) => e.status === 400 && e.message === '녹음이 0.5초보다 짧아요.');

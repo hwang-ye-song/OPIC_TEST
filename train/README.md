@@ -101,12 +101,28 @@ bash train/session_plan.sh 1                 # 1단계 시작. 창 없이 돌고
 
 ## 앱에서 쓰기
 
+앱은 화자 단위 모델(`speaker_both_final`)로 채점합니다. 모델은 이렇게 만들었습니다. `raters.pkl`은 라벨 zip 에서 뽑은 채점자별 점수입니다.
+
 ```bash
-python train/fuse.py --runs full wavlm text_asr text_asr_large --run fuse_asr --save
-python train/fuse.py --runs full wavlm text_asr text_asr_large --run fuse_asr_speaker --speaker --save
+D="D:/Desktop/OPIC/정리"
+for f in 0 1 2 3; do
+  python train/text_train.py --data $D --run text_f$f --asr train/out/asr.csv --epochs 4 --folds 4 --fold $f
+  python train/text_train.py --data $D --run mbert_f$f --asr train/out/asr.csv --base answerdotai/ModernBERT-base --batch 8 --lr 5e-5 --epochs 4 --folds 4 --fold $f
+done
+python train/extract_frozen.py --data $D --out train/out/frozen --chunks 4
+python train/speaker_train.py --data $D --asr train/out/asr.csv --frozen train/out/frozen --rater-bias 0.1 \
+  --oof text_f0 text_f1 text_f2 text_f3 --oof2 mbert_f0 mbert_f1 mbert_f2 mbert_f3 --run speaker_both_final --test
 python train/serve.py
+python train/check_serve.py --data $D   # 다른 창에서: 켜 둔 서버가 학습 때와 같은 점수를 내는지 확인
 ```
 
-`--save`가 합치기 가중치와 등급 경계를 `fuser.json`에 저장하고, `serve.py`가 모델 4개와 Whisper를 올려 앱의 요청을 받습니다.
-학습 때 저장한 test 예측과 비교하면 서버 점수의 차이는 13문항에서 최대 0.02였습니다.
-30초보다 짧은 녹음은 학습 때처럼 30초까지 0으로 채워 넣습니다. 채우지 않으면 group norm 통계가 달라져 점수가 1점 넘게 바뀝니다.
+| 테스트셋 | 등급 정확도 | MAE | QWK |
+|---|---|---|---|
+| 예전 앱 모델 (음성 2개 + 텍스트 2개 합치기) | 72.7% | 0.510 | 0.775 |
+| 지금 앱 모델 (화자 단위) | 77.7% | 0.495 | 0.773 |
+
+- 위 표의 0.778은 val 에서 맞춘 보정을 거친 QWK 입니다. 보정하면 MAE 와 등급 정확도가 나빠져서 앱은 보정하지 않은 점수를 씁니다.
+- 문항마다 `/score`가 답변 하나를 숫자 644개(`raw`)로 줄여 돌려주고, 시험이 끝나면 `/summary`가 `raw`를 모두 함께 읽습니다. 서버는 답변을 저장하지 않습니다.
+- 답변이 몇 개뿐이어도 채점됩니다. val QWK 는 답변 1개만 볼 때 0.784, 3개 0.793, 전체 0.797 입니다.
+- 서버 점수와 저장된 val 예측의 차이는 화자 4명 60문항에서 최대 0.023점이었습니다.
+- 30초보다 짧은 녹음은 WavLM 에 30초까지 0으로 채워 넣습니다. 학습 재료를 뽑을 때와 같게 하려는 것으로, 채우지 않으면 group norm 통계가 달라집니다.
